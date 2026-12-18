@@ -1,0 +1,109 @@
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+from .course import Course, Line, parse_line
+
+ROOT = Path(__file__).resolve().parent.parent
+KEYS = (
+    "SERVER", "PI_TOKEN", "CAMERA_INDEX", "CAMERA_ROTATE", "VIDEO_SOURCE", "MODEL_PATH", "IMAGE_SIZE", "DETECTION_CONF",
+    "MAX_PROCESS_FPS", "START_LINE", "END_LINE", "COURSE_M", "MIN_PERSON_HEIGHT", "ANKLE_CONF",
+    "MIC_DEVICE",
+)
+
+
+def load_env_file(path: Path) -> dict[str, str]:
+    values: dict[str, str] = {}
+    if not path.is_file():
+        return values
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        values[key.strip()] = value.strip().strip('"').strip("'")
+    return values
+
+
+def parse_imgsz(text: str) -> int | list[int]:
+    if "x" in text.lower():
+        height, width = text.lower().split("x")
+        return [int(height), int(width)]
+    return int(text)
+
+
+@dataclass(frozen=True)
+class Config:
+    server: str
+    pi_token: str
+    camera_index: int
+    camera_rotate: int
+    video_source: str
+    model_path: Path
+    image_size: int | list[int]
+    detection_conf: float
+    max_process_fps: float
+    start_line: Line
+    end_line: Line
+    course_m: float
+    min_person_height: float
+    ankle_conf: float
+    mic_device: str
+
+    @property
+    def course(self) -> Course:
+        return Course(self.start_line, self.end_line)
+
+    @property
+    def ws_url(self) -> str:
+        base = self.server.rstrip("/")
+        if base.startswith("https://"):
+            base = "wss://" + base[len("https://"):]
+        elif base.startswith("http://"):
+            base = "ws://" + base[len("http://"):]
+        return f"{base}/ws/device?token={self.pi_token}"
+
+    @property
+    def http_url(self) -> str:
+        return self.server.rstrip("/")
+
+
+def load_config(env_path: Path | None = None) -> Config:
+    values = load_env_file(env_path or ROOT / ".env")
+    values.update({k: os.environ[k] for k in KEYS if k in os.environ})
+
+    def get(key: str, default: str) -> str:
+        return values.get(key, default)
+
+    model_path = Path(get("MODEL_PATH", "models/yolo11n-pose_256x320int8_ncnn_model"))
+    if not model_path.is_absolute():
+        model_path = ROOT / model_path
+    start_line = parse_line(get("START_LINE", "0.20,0.95,0.80,0.95"))
+    end_line = parse_line(get("END_LINE", "0.30,0.60,0.70,0.60"))
+    if start_line == end_line:
+        raise ValueError("START_LINE and END_LINE must be different lines")
+    camera_rotate = int(get("CAMERA_ROTATE", "0"))
+    if camera_rotate not in (0, 90, 180, 270):
+        raise ValueError("CAMERA_ROTATE must be 0, 90, 180 or 270")
+    token = get("PI_TOKEN", "")
+    if not token:
+        raise ValueError("PI_TOKEN is empty: set it in .env")
+    return Config(
+        server=get("SERVER", "http://127.0.0.1:8000"),
+        pi_token=token,
+        camera_index=int(get("CAMERA_INDEX", "0")),
+        camera_rotate=camera_rotate,
+        video_source=get("VIDEO_SOURCE", ""),
+        model_path=model_path,
+        image_size=parse_imgsz(get("IMAGE_SIZE", "256x320")),
+        detection_conf=float(get("DETECTION_CONF", "0.25")),
+        max_process_fps=float(get("MAX_PROCESS_FPS", "10")),
+        start_line=start_line,
+        end_line=end_line,
+        course_m=float(get("COURSE_M", "4.0")),
+        min_person_height=float(get("MIN_PERSON_HEIGHT", "0.25")),
+        ankle_conf=float(get("ANKLE_CONF", "0.30")),
+        mic_device=get("MIC_DEVICE", ""),
+    )

@@ -1,0 +1,151 @@
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from collections.abc import Awaitable, Callable
+from typing import Any, Protocol
+
+from .config import Config
+from .measure import Observation, TrialMeasurement
+
+log = logging.getLogger("trial")
+
+PROGRESS_INTERVAL_S = 0.5
+NO_GO_LIMIT_S = 60.0
+
+Send = Callable[[str, dict[str, Any]], Awaitable[None]]
+
+
+class Pose(Protocol):
+    def start(self) -> None: ...
+    def stop(self) -> None: ...
+
+
+class Recorder(Protocol):
+    def prepare(self, trial_id: int, condition: str) -> None: ...
+    def go(self, trial_id: int) -> None: ...
+    def finish(self, payload: dict[str, Any]) -> dict[str, Any]: ...
+    def cancel(self) -> None: ...
+
+
+class TrialController:
+    def __init__(self, config: Config, send: Send, pose: Pose, recorder: Recorder,
+                 clock: Callable[[], float] = time.monotonic) -> None:
+        self._config = config
+        self._send = send
+        self._pose = pose
+        self._recorder = recorder
+        self._clock = clock
+        self._trial: TrialMeasurement | None = None
+        self._ready_sent = False
+        self._last_progress = 0.0
+        self._timer: asyncio.Task[None] | None = None
+        self._tasks: set[asyncio.Task[None]] = set()
+
+    @property
+    def active_trial(self) -> int | None:
+        return self._trial.trial_id if self._trial is not None else None
+
+    async def handle(self, message: dict[str, Any]) -> None:
+        payload = message.get("payload") or {}
+        match message.get("type"):
+            case "hello":
+                log.info("connected to server as %s", payload.get("device"))
+            case "trial.start":
+                self._start(int(payload["trial_id"]), str(payload.get("condition", "")))
+            case "trial.go":
+                self._go(int(payload["trial_id"]))
+            case "trial.abort":
+                self._abort(int(payload["trial_id"]), str(payload.get("reason", "")))
+            case "game.start" | "game.abort":
+                log.warning("%s ignored: the button pad game is not connected yet", message.get("type"))
+            case other:
+                log.info("ignored %s", other)
+
+    def observe(self, observation: Observation) -> None:
+        trial = self._trial
+        if trial is None:
+            return
+        trial.feed(observation)
+        if trial.ready and not self._ready_sent and trial.went_at is None:
+            self._ready_sent = True
+            self._spawn(self._send("trial.ready", {"trial_id": trial.trial_id}))
+        if trial.went_at is not None and trial.position_m is not None and not trial.done:
+            now = self._clock()
+            if now - self._last_progress >= PROGRESS_INTERVAL_S:
+                self._last_progress = now
+                self._spawn(self._send("trial.progress",
+                                       {"trial_id": trial.trial_id, "position_m": round(trial.position_m, 2)}))
+        if trial.done:
+            self._finish(trial)
+
+    def _start(self, trial_id: int, condition: str) -> None:
+        if self._trial is not None:
+            log.warning("trial %s replaced by trial %s", self._trial.trial_id, trial_id)
+            self._discard()
+        self._trial = TrialMeasurement(trial_id, course_m=self._config.course_m)
+        self._ready_sent = False
+        self._recorder.prepare(trial_id, condition)
+        self._pose.start()
+        self._timer = self._spawn(self._expire_after(trial_id, NO_GO_LIMIT_S, before_go=True))
+        log.info("trial %s (%s): waiting for one person before the start line", trial_id, condition)
+
+    def _go(self, trial_id: int) -> None:
+        trial = self._trial
+        if trial is None or trial.trial_id != trial_id:
+            log.warning("trial.go for %s but the active trial is %s", trial_id, self.active_trial)
+            return
+        trial.go(self._clock())
+        self._recorder.go(trial_id)
+        self._cancel_timer()
+        self._timer = self._spawn(self._expire_after(trial_id, trial.timeout_s + 0.5, before_go=False))
+        log.info("trial %s: go", trial_id)
+
+    def _abort(self, trial_id: int, reason: str) -> None:
+        if self._trial is None or self._trial.trial_id != trial_id:
+            return
+        log.info("trial %s aborted: %s", trial_id, reason)
+        self._discard()
+
+    def _finish(self, trial: TrialMeasurement) -> None:
+        if self._trial is not trial:
+            return
+        self._pose.stop()
+        self._cancel_timer()
+        self._trial = None
+        payload = self._recorder.finish(trial.result())
+        log.info("trial %s done: speed=%s stopped=%s persons=%s conf=%s early=%s", trial.trial_id,
+                 payload["speed_mps"], payload["stopped"], payload["max_persons"], payload["min_confidence"],
+                 payload["early_start"])
+        self._spawn(self._send("trial.completed", payload))
+
+    def _discard(self) -> None:
+        self._pose.stop()
+        self._cancel_timer()
+        self._recorder.cancel()
+        self._trial = None
+
+    async def _expire_after(self, trial_id: int, seconds: float, *, before_go: bool) -> None:
+        await asyncio.sleep(seconds)
+        trial = self._trial
+        if trial is None or trial.trial_id != trial_id:
+            return
+        if before_go:
+            log.warning("trial %s: no trial.go within %ss, stopping inference", trial_id, seconds)
+            self._discard()
+            return
+        trial.expire(self._clock())
+        if trial.done:
+            self._finish(trial)
+
+    def _cancel_timer(self) -> None:
+        if self._timer is not None and self._timer is not asyncio.current_task():
+            self._timer.cancel()
+        self._timer = None
+
+    def _spawn(self, coro: Awaitable[None]) -> asyncio.Task[None]:
+        task = asyncio.ensure_future(coro)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return task

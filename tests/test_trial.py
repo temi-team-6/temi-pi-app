@@ -1,0 +1,166 @@
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from typing import Any
+
+from temi_pi.config import Config
+from temi_pi.course import parse_line
+from temi_pi.measure import Observation, Person
+from temi_pi.trial import TrialController
+
+BEFORE_START = -0.1
+
+
+def config() -> Config:
+    return Config(server="http://127.0.0.1:8000", pi_token="t", camera_index=0, camera_rotate=0, video_source="",
+                  model_path=Path("m"), image_size=[256, 320], detection_conf=0.25, max_process_fps=10,
+                  start_line=parse_line("0.2,0.95,0.8,0.95"), end_line=parse_line("0.3,0.6,0.7,0.6"), course_m=4.0,
+                  min_person_height=0.25, ankle_conf=0.3, mic_device="")
+
+
+class FakeClock:
+    def __init__(self) -> None:
+        self.now = 100.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class FakePose:
+    def __init__(self) -> None:
+        self.running = False
+        self.starts = 0
+
+    def start(self) -> None:
+        self.running = True
+        self.starts += 1
+
+    def stop(self) -> None:
+        self.running = False
+
+
+class FakeRecorder:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, Any]] = []
+
+    def prepare(self, trial_id: int, condition: str) -> None:
+        self.calls.append(("prepare", (trial_id, condition)))
+
+    def go(self, trial_id: int) -> None:
+        self.calls.append(("go", trial_id))
+
+    def finish(self, payload: dict[str, Any]) -> dict[str, Any]:
+        self.calls.append(("finish", payload["trial_id"]))
+        return {**payload, "speech_upload": True, "word_count": None}
+
+    def cancel(self) -> None:
+        self.calls.append(("cancel", None))
+
+
+class Harness:
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, dict[str, Any]]] = []
+        self.clock = FakeClock()
+        self.pose = FakePose()
+        self.recorder = FakeRecorder()
+        self.controller = TrialController(config(), self.send, self.pose, self.recorder, clock=self.clock)
+
+    async def send(self, type_: str, payload: dict[str, Any]) -> None:
+        self.sent.append((type_, payload))
+
+    def types(self) -> list[str]:
+        return [t for t, _ in self.sent]
+
+    def see(self, progress: float = BEFORE_START) -> None:
+        self.controller.observe(Observation(t=self.clock.now,
+                                            persons=(Person(progress=progress, source="ankle", conf=0.9, height=300),)))
+
+    async def settle(self) -> None:
+        for _ in range(3):
+            await asyncio.sleep(0)
+
+
+async def full_trial(h: Harness, condition: str) -> None:
+    await h.controller.handle({"type": "trial.start", "payload": {"trial_id": 5, "condition": condition}})
+    assert h.pose.running
+    h.see()
+    await h.settle()
+    assert h.types() == ["trial.ready"]
+
+    await h.controller.handle({"type": "trial.go", "payload": {"trial_id": 5}})
+    progress = BEFORE_START
+    while h.pose.running:
+        h.clock.now += 0.1
+        progress += 1.2 / 4.0 * 0.1
+        h.see(progress)
+    await h.settle()
+
+
+def test_start_ready_go_completed_with_speech_fields() -> None:
+    async def scenario() -> None:
+        h = Harness()
+        await full_trial(h, "animals")
+
+        assert h.types()[0] == "trial.ready" and h.types()[-1] == "trial.completed"
+        assert "trial.progress" in h.types()
+        completed = h.sent[-1][1]
+        assert completed["trial_id"] == 5
+        assert abs(completed["speed_mps"] - 1.2) < 0.02
+        assert completed["speech_upload"] is True and completed["word_count"] is None
+        assert [c[0] for c in h.recorder.calls] == ["prepare", "go", "finish"]
+        assert not h.pose.running
+
+    asyncio.run(scenario())
+
+
+def test_ready_is_sent_once() -> None:
+    async def scenario() -> None:
+        h = Harness()
+        await h.controller.handle({"type": "trial.start", "payload": {"trial_id": 5, "condition": "single"}})
+        for _ in range(5):
+            h.see()
+        await h.settle()
+        assert h.types() == ["trial.ready"]
+
+    asyncio.run(scenario())
+
+
+def test_abort_stops_inference_and_drops_the_recording() -> None:
+    async def scenario() -> None:
+        h = Harness()
+        await h.controller.handle({"type": "trial.start", "payload": {"trial_id": 5, "condition": "countdown"}})
+        await h.controller.handle({"type": "trial.abort", "payload": {"trial_id": 5, "reason": "no_person"}})
+
+        assert not h.pose.running
+        assert h.controller.active_trial is None
+        assert h.recorder.calls[-1][0] == "cancel"
+        h.see()
+        await h.settle()
+        assert h.sent == []
+
+    asyncio.run(scenario())
+
+
+def test_go_for_another_trial_is_ignored() -> None:
+    async def scenario() -> None:
+        h = Harness()
+        await h.controller.handle({"type": "trial.start", "payload": {"trial_id": 5, "condition": "single"}})
+        await h.controller.handle({"type": "trial.go", "payload": {"trial_id": 9}})
+
+        assert ("go", 9) not in h.recorder.calls
+        assert h.controller.active_trial == 5
+
+    asyncio.run(scenario())
+
+
+def test_new_start_replaces_an_unfinished_trial() -> None:
+    async def scenario() -> None:
+        h = Harness()
+        await h.controller.handle({"type": "trial.start", "payload": {"trial_id": 5, "condition": "single"}})
+        await h.controller.handle({"type": "trial.start", "payload": {"trial_id": 6, "condition": "single"}})
+
+        assert h.controller.active_trial == 6
+        assert h.pose.running and h.pose.starts == 2
+
+    asyncio.run(scenario())

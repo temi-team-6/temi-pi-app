@@ -1,0 +1,148 @@
+"""Walk measurement for one trial, from per-frame person positions.
+
+A position is the course progress of the person's leading foot: 0 on the start line, 1 on the end
+line (temi_pi.course). Line crossings are interpolated between the two frames around the line, so the
+timing is finer than the frame interval.
+"""
+
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass
+from typing import Any
+
+TRIAL_TIMEOUT_S = 15.0
+GAP_RESET_S = 0.75
+EARLY_START_MARGIN = 0.05
+STOP_WINDOW_S = 1.0
+STOP_SPEED_MPS = 0.15
+STOP_CONFIRM_S = 0.5
+
+
+@dataclass(frozen=True)
+class Person:
+    progress: float
+    source: str
+    conf: float
+    height: float
+
+
+@dataclass(frozen=True)
+class Observation:
+    t: float
+    persons: tuple[Person, ...]
+
+    @property
+    def main(self) -> Person | None:
+        return max(self.persons, key=lambda p: p.height, default=None)
+
+
+class TrialMeasurement:
+    def __init__(self, trial_id: int, *, course_m: float, timeout_s: float = TRIAL_TIMEOUT_S) -> None:
+        self.trial_id = trial_id
+        self.course_m = course_m
+        self.timeout_s = timeout_s
+        self.ready = False
+        self.went_at: float | None = None
+        self.early_start = False
+        self.start_t: float | None = None
+        self.end_t: float | None = None
+        self.start_source: str | None = None
+        self.end_source: str | None = None
+        self.max_persons = 0
+        self.min_conf: float | None = None
+        self.stopped = False
+        self.position_m: float | None = None
+        self.frames = 0
+        self.done = False
+        self.timed_out = False
+        self._prev: tuple[float, float] | None = None
+        self._window: deque[tuple[float, float]] = deque()
+        self._low_since: float | None = None
+
+    def go(self, t: float) -> None:
+        self.went_at = t
+
+    def expire(self, t: float) -> None:
+        if not self.done and self.went_at is not None and t - self.went_at >= self.timeout_s:
+            self.done = True
+            self.timed_out = True
+
+    def feed(self, obs: Observation) -> None:
+        if self.done:
+            return
+        main = obs.main
+
+        if self.went_at is None or obs.t < self.went_at:
+            if main is not None and len(obs.persons) == 1 and main.progress < 0:
+                self.ready = True
+            if self.ready and main is not None and main.progress > EARLY_START_MARGIN:
+                self.early_start = True
+            self._prev = (obs.t, main.progress) if main is not None else self._prev
+            return
+
+        self.frames += 1
+        self.max_persons = max(self.max_persons, len(obs.persons))
+        if main is None:
+            self.expire(obs.t)
+            return
+        if self.min_conf is None or main.conf < self.min_conf:
+            self.min_conf = main.conf
+        self.position_m = min(max(main.progress, 0.0), 1.0) * self.course_m
+
+        prev = self._prev if self._prev is not None and obs.t - self._prev[0] <= GAP_RESET_S else None
+        if prev is not None:
+            if self.start_t is None and prev[1] < 0.0 <= main.progress:
+                self.start_t = _interpolate(prev, (obs.t, main.progress), 0.0)
+                self.start_source = main.source
+            if self.end_t is None and prev[1] < 1.0 <= main.progress:
+                self.end_t = _interpolate(prev, (obs.t, main.progress), 1.0)
+                self.end_source = main.source
+                self.done = True
+        if self.start_t is not None and not self.done:
+            self._check_stop(obs.t, main.progress)
+        self._prev = (obs.t, main.progress)
+        self.expire(obs.t)
+
+    def _check_stop(self, t: float, progress: float) -> None:
+        self._window.append((t, progress))
+        while self._window and t - self._window[0][0] > STOP_WINDOW_S:
+            self._window.popleft()
+        old_t, old_progress = self._window[0]
+        if t - old_t < 0.8 * STOP_WINDOW_S:
+            return
+        if abs(progress - old_progress) * self.course_m / (t - old_t) < STOP_SPEED_MPS:
+            if self._low_since is None:
+                self._low_since = old_t
+            elif t - self._low_since >= STOP_CONFIRM_S:
+                self.stopped = True
+        else:
+            self._low_since = None
+
+    def result(self) -> dict[str, Any]:
+        speed = duration = None
+        if self.start_t is not None and self.end_t is not None and self.end_t > self.start_t:
+            duration = self.end_t - self.start_t
+            speed = self.course_m / duration
+        return {
+            "trial_id": self.trial_id,
+            "speed_mps": round(speed, 3) if speed is not None else None,
+            "duration_s": round(duration, 3) if duration is not None else None,
+            "stopped": self.stopped,
+            "max_persons": self.max_persons,
+            "min_confidence": round(self.min_conf, 3) if self.min_conf is not None else None,
+            "early_start": self.early_start,
+            "raw": {
+                "frames": self.frames,
+                "timed_out": self.timed_out,
+                "start_source": self.start_source,
+                "end_source": self.end_source,
+            },
+        }
+
+
+def _interpolate(prev: tuple[float, float], cur: tuple[float, float], line: float) -> float:
+    (t0, p0), (t1, p1) = prev, cur
+    if p1 == p0:
+        return t1
+    return t0 + (line - p0) / (p1 - p0) * (t1 - t0)

@@ -1,0 +1,78 @@
+# temi-pi-app
+
+Temi 위에 올리는 Raspberry Pi 5 프로그램. 이중과제 녹음·업로드(`temi_pi/speech.py`)는 서버 저장소의 `pi/speech_upload.py`(temi-app-server PR #10)를 가져와 붙인 것이다. 서버(`temi-app-server`)의 `/ws/device`에 Pi 기기로 붙어, 보행 검사 한 번(trial)을 카메라 포즈 추적으로 재고 결과를 보낸다. 이중과제 걷기는 ReSpeaker 마이크로 녹음해 서버에 올린다(받아 적기·채점은 서버). 메시지 형식은 서버 저장소의 `docs/protocol.md`를 따른다.
+
+## 하는 일
+
+| 서버 → Pi | Pi 동작 | Pi → 서버 |
+|---|---|---|
+| `trial.start` | 포즈 추론을 켜고 시작선 앞에 사람이 **한 명** 보일 때까지 기다린다. 이중과제면 녹음을 준비한다 | `trial.ready` (한 번) |
+| `trial.go` | 측정을 시작한다. 이중과제면 녹음을 시작한다 | `trial.progress` (0.5초마다, 트윈 지도용) |
+| (끝선 통과 또는 15초) | 추론을 끄고 결과를 만든다. 이중과제 녹음은 끝선 뒤 1초 더 받은 뒤 `POST /api/trials/{id}/speech`로 올린다 | `trial.completed` |
+| `trial.abort` | 추론을 끄고 녹음을 버린다 | 없음 |
+| `game.start`, `game.abort` | 아직 버튼 패드(Arduino)를 붙이지 않아 로그만 남긴다 | 없음 |
+
+- 연결: 25초마다 `ping`, 끊기면 1·2·4·5초 간격으로 다시 붙는다. 끊긴 동안 만든 `trial.completed`는 다시 붙으면 보낸다.
+- **포즈 추론은 trial 하나가 진행되는 동안에만 돈다.** 카메라는 계속 열어 두어 노출이 맞은 상태를 유지한다. `trial.go`가 60초 안에 오지 않으면 추론을 끈다.
+
+### 측정 방식
+
+- 카메라 640x480 MJPG 30fps에서 가장 최근 프레임만 쓰고, 추론은 **초당 최대 10번**(`MAX_PROCESS_FPS`)이다. 모델은 INT8 NCNN `yolo11n-pose` 256x320(파이4·5 실측과 선택 이유는 `pi-pose-poc/WORKLOG-20261117.md`).
+- 시각은 카메라 드라이버가 준 **촬영 시각**을 쓴다(쓸 수 없으면 읽은 시각).
+- 시작선·끝선은 **카메라 화면의 바닥 위에 그은 두 선**(`START_LINE`, `END_LINE`, 각각 두 점)이다. 선은 비스듬해도 되고 원근 때문에 평행하지 않아도 된다. 사람이 화면을 가로지르든 카메라 쪽으로 오가든 같은 방식으로 잰다.
+- 기준점은 **걷는 방향으로 앞선 발목**("앞발이 선을 넘는 순간"). 발은 바닥에 닿아 있어 바닥에 그은 선과 바로 비교할 수 있다. 두 선까지의 거리로 진행 정도(시작선 0, 끝선 1)를 구하고, 진행 정도가 큰 발목을 쓴다. 발목이 안 보이면 사람 상자 아래 가운데를 쓰고, 어느 것을 썼는지 `raw.start_source`, `raw.end_source`에 남긴다. 선을 지난 시각은 앞뒤 두 프레임 사이를 보간해 구한다. 화면 높이의 `MIN_PERSON_HEIGHT`보다 작게 보이는 사람은 세지 않고, 가장 크게 보이는 사람을 잰다.
+- `trial.completed` 값
+
+| 필드 | 뜻 |
+|---|---|
+| `speed_mps`, `duration_s` | `COURSE_M` / 시작선~끝선 통과 시간. 두 선을 다 못 지나면 `null` |
+| `stopped` | 시작선을 지난 뒤 1초 동안 0.15m/s보다 느린 상태가 0.5초 넘게 이어짐 |
+| `max_persons` | `trial.go` 뒤 한 화면의 최대 인원 |
+| `min_confidence` | 측정 중 재는 사람의 골반·무릎·발목 신뢰도(좌우 중 큰 값) 가운데 가장 낮은 값의 최솟값. 한쪽 관절은 가려질 수 있어 좌우 중 큰 값을 쓴다 |
+| `early_start` | `trial.ready` 뒤 `trial.go` 전에 시작선을 구간의 5% 넘게 지남 |
+| `speech_upload` | 이중과제 녹음을 올림(서버가 받아 적을 때까지 판정을 기다림) |
+
+## 설치 (Pi)
+
+```bash
+sudo apt install -y alsa-utils
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+cp .env.example .env    # PI_TOKEN, SERVER, 선 위치를 맞춘다
+```
+
+### Pi 접속
+
+- 호스트명 `temiproject`(avahi). 같은 망에서 `ssh temi@temiproject.local`로 붙는다.
+- 와이파이는 `eduroam`(EAP-TTLS/PAP, 학교 계정. 이 망에서 PEAP/MSCHAPv2는 안쪽 인증이 거절된다)이다. 학교 망은 기기끼리 서로 보이지 않아 `.local`이 안 될 수 있으므로, Pi가 1분마다 운영 서버에 알리는 IP로 `ssh temi@<IP>` 한다. IP는 트윈 상태판의 Pi 칩 또는 요양사 계정으로 `GET /api/devices`(`heartbeats.pi.ips`)에서 본다. cloud-init의 `network-config`가 NetworkManager에 반영되지 않아, 부팅마다 SD카드 부트 파티션의 `temi-boot.sh`(`temi-netstatus.service`가 실행)가 `nmcli`로 연결 설정을 만든다. 망을 바꾸려면 맥에서 이 파일을 고친다.
+- 모니터 없이 연결 상태를 보려면: 부팅 3~4분 뒤 전원을 끄고 SD카드를 맥에 꼽아 부트 파티션의 `net-status.txt`(IP, 연결 상태, NetworkManager 로그)를 본다.
+
+## 실행
+
+```bash
+.venv/bin/python -m temi_pi --check        # 카메라 한 장 + 포즈 한 번: 선 위치와 사람의 진행 정도를 출력하고 check.jpg에 선·발목을 그려 저장
+.venv/bin/python -m temi_pi --mic-test 5   # 5초 녹음해 소리 크기 확인
+.venv/bin/python -m temi_pi                # 서버에 붙어 동작
+```
+
+선 위치(`START_LINE`, `END_LINE`)는 카메라 화면 캡처에 바닥 위 두 선을 그어 양 끝점을 화면 폭·높이 대비 비율(0~1)로 넣는다(회전한 뒤의 화면 기준). `--check`가 저장하는 `check.jpg`에서 선(초록 = 시작, 빨강 = 끝)이 바닥 표시와 겹치는지 확인한다. `COURSE_M`은 두 선 사이 실제 거리. 카메라나 Temi 위치가 바뀌면 다시 긋는다.
+
+## 시험
+
+```bash
+uv run --no-project --with pytest --with websockets python -m pytest -q   # 카메라·모델 없이 측정·흐름 로직만
+```
+
+로컬 서버로 통합 시험할 때(운영 서버를 건드리지 않음):
+
+1. 맥에서 서버를 띄운다: `temi-app-server`에서 `docker compose up -d --build`(트윈을 쓰려면 `.env`에 `TWIN_ENABLED=true`).
+2. 맥에서 Pi로 역방향 터널: `ssh -N -R 8000:127.0.0.1:8000 temi@temiproject.local` → Pi의 `.env`는 `SERVER=http://127.0.0.1:8000`.
+3. Pi에서 `.venv/bin/python -m temi_pi`, 트윈(`http://127.0.0.1:8000/twin/`)에서 가상 Temi만 붙이고 검사를 시작한다.
+4. 사람이 없을 때는 `VIDEO_SOURCE`에 사람이 화면을 가로지르는 영상을 주면 카메라 대신 그 영상으로 잰다.
+
+## 아직 없는 것
+
+- Arduino RFID(`rfid.scanned`)와 버튼 패드 게임(`game.start` → `game.completed`)
+- 검사 중 짧은 말 업로드(`POST /api/speech`, 말소리 구간 자르기)
+- 주저앉음 감지(`safety.alert`)
+- 부팅 때 자동 실행(systemd)

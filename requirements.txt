@@ -1,0 +1,7 @@
+--extra-index-url https://download.pytorch.org/whl/cpu
+ultralytics==8.4.208
+ncnn
+lap>=0.5.12
+websockets>=14
+opencv-python
+numpy

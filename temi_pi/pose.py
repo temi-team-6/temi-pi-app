@@ -1,0 +1,172 @@
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from .config import Config
+from .keypoints import ANKLES, gait_confidence, reference_progress
+from .measure import Observation, Person
+
+log = logging.getLogger("pose")
+
+CLOCK_SKEW_LIMIT_S = 1.0
+ROTATIONS = {0: None, 90: cv2.ROTATE_90_CLOCKWISE, 180: cv2.ROTATE_180, 270: cv2.ROTATE_90_COUNTERCLOCKWISE}
+
+
+class Camera:
+    """Reads frames continuously in a thread and keeps only the newest one with its capture time."""
+
+    def __init__(self, index: int, video: str = "", rotate: int = 0) -> None:
+        self._video = video
+        self._rotation = None if video else ROTATIONS[rotate]
+        if video:
+            self._cap = cv2.VideoCapture(video)
+            self._video_fps = self._cap.get(cv2.CAP_PROP_FPS) or 30.0
+        else:
+            self._cap = cv2.VideoCapture(index, cv2.CAP_V4L2)
+            self._cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+            self._cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+            self._cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+            self._cap.set(cv2.CAP_PROP_FPS, 30)
+            self._cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        if not self._cap.isOpened():
+            raise RuntimeError(f"camera {video or index} failed to open")
+        self._lock = threading.Lock()
+        self._frame: np.ndarray | None = None
+        self._t = 0.0
+        self._seq = 0
+        self._driver_clock: bool | None = None
+        self._running = True
+        self._thread = threading.Thread(target=self._loop, name="camera", daemon=True)
+        self._thread.start()
+
+    def latest(self) -> tuple[int, float, np.ndarray | None]:
+        with self._lock:
+            return self._seq, self._t, self._frame
+
+    def close(self) -> None:
+        self._running = False
+        self._thread.join(timeout=2)
+        self._cap.release()
+
+    def _capture_time(self, read_at: float) -> float:
+        if self._video:
+            return read_at
+        driver = self._cap.get(cv2.CAP_PROP_POS_MSEC) / 1000.0
+        if self._driver_clock is None:
+            self._driver_clock = driver > 0 and abs(driver - read_at) < CLOCK_SKEW_LIMIT_S
+            log.info("capture timestamps from %s", "camera driver" if self._driver_clock else "read time")
+        return driver if self._driver_clock else read_at
+
+    def _loop(self) -> None:
+        next_due = time.monotonic()
+        while self._running:
+            if self._video:
+                next_due += 1.0 / self._video_fps
+                time.sleep(max(0.0, next_due - time.monotonic()))
+            ok, frame = self._cap.read()
+            read_at = time.monotonic()
+            if not ok:
+                if self._video:
+                    self._cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                    continue
+                log.error("camera read failed")
+                time.sleep(0.5)
+                continue
+            t = self._capture_time(read_at)
+            if self._rotation is not None:
+                frame = cv2.rotate(frame, self._rotation)
+            with self._lock:
+                self._frame, self._t, self._seq = frame, t, self._seq + 1
+
+
+class PoseEstimator:
+    def __init__(self, config: Config) -> None:
+        from ultralytics import YOLO
+
+        self._config = config
+        self._course = config.course
+        self._model = YOLO(str(config.model_path), task="pose")
+        self._model.predict(np.zeros((480, 640, 3), dtype=np.uint8), imgsz=config.image_size, verbose=False)
+        log.info("model ready: %s imgsz=%s", Path(config.model_path).name, config.image_size)
+
+    def observe(self, frame: np.ndarray, t: float) -> Observation:
+        height, width = frame.shape[:2]
+        result = self._model.predict(frame, imgsz=self._config.image_size, conf=self._config.detection_conf,
+                                     verbose=False)[0]
+
+        def progress(x: float, y: float) -> float:
+            return self._course.progress(x, y, width, height)
+
+        persons: list[Person] = []
+        if result.boxes is not None and result.keypoints is not None:
+            boxes = result.boxes.xyxy.tolist()
+            points = result.keypoints.xy.tolist()
+            confs = result.keypoints.conf.tolist() if result.keypoints.conf is not None else None
+            for i, (x1, y1, x2, y2) in enumerate(boxes):
+                if (y2 - y1) < self._config.min_person_height * height:
+                    continue
+                conf = confs[i] if confs is not None else [1.0] * 17
+                value, source = reference_progress(points[i], conf, (x1, y1, x2, y2), progress=progress,
+                                                   ankle_conf=self._config.ankle_conf)
+                persons.append(Person(progress=value, source=source, conf=gait_confidence(conf), height=y2 - y1))
+        return Observation(t=t, persons=tuple(persons))
+
+    def save_check_image(self, frame: np.ndarray, path: Path) -> None:
+        image = frame.copy()
+        height, width = image.shape[:2]
+        for (a, b), color in zip(self._course.pixels(width, height), ((0, 200, 0), (0, 0, 255))):
+            cv2.line(image, a, b, color, 2)
+        result = self._model.predict(frame, imgsz=self._config.image_size, conf=self._config.detection_conf,
+                                     verbose=False)[0]
+        if result.keypoints is not None:
+            for points in result.keypoints.xy.tolist():
+                for j in ANKLES:
+                    cv2.circle(image, (round(points[j][0]), round(points[j][1])), 5, (0, 255, 255), -1)
+        cv2.imwrite(str(path), image)
+
+
+class PoseLoop:
+    """Runs inference on the newest camera frame at most max_fps times a second, only while started."""
+
+    def __init__(self, camera: Camera, estimator: PoseEstimator, max_fps: float,
+                 on_observation: Callable[[Observation], None]) -> None:
+        self._camera = camera
+        self._estimator = estimator
+        self._interval = 1.0 / max_fps
+        self._on_observation = on_observation
+        self._active = threading.Event()
+        self._thread = threading.Thread(target=self._loop, name="pose", daemon=True)
+        self._thread.start()
+
+    def start(self) -> None:
+        self._active.set()
+
+    def stop(self) -> None:
+        self._active.clear()
+
+    def _loop(self) -> None:
+        last_seq = -1
+        next_due = time.monotonic()
+        while True:
+            self._active.wait()
+            delay = next_due - time.monotonic()
+            if delay > 0:
+                time.sleep(delay)
+            next_due = max(next_due + self._interval, time.monotonic())
+            seq, t, frame = self._camera.latest()
+            if frame is None or seq == last_seq or not self._active.is_set():
+                continue
+            last_seq = seq
+            try:
+                observation = self._estimator.observe(frame, t)
+            except Exception:
+                log.exception("pose inference failed")
+                continue
+            self._on_observation(observation)

@@ -1,0 +1,89 @@
+from __future__ import annotations
+
+import argparse
+import asyncio
+import logging
+import signal
+import time
+
+from .config import ROOT, load_config
+
+CHECK_IMAGE = ROOT / "check.jpg"
+
+
+def check() -> None:
+    from .pose import Camera, PoseEstimator
+
+    config = load_config()
+    camera = Camera(config.camera_index, config.video_source, config.camera_rotate)
+    try:
+        estimator = PoseEstimator(config)
+        deadline = time.monotonic() + 5
+        while camera.latest()[2] is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        _, t, frame = camera.latest()
+        if frame is None:
+            raise SystemExit("no frame from the camera within 5s")
+        started = time.perf_counter()
+        observation = estimator.observe(frame, t)
+        elapsed_ms = (time.perf_counter() - started) * 1000
+        height, width = frame.shape[:2]
+        start, end = config.course.pixels(width, height)
+        print(f"frame {width}x{height}, inference {elapsed_ms:.0f}ms, persons {len(observation.persons)}")
+        print(f"start line {start[0]}-{start[1]}px, end line {end[0]}-{end[1]}px")
+        for person in observation.persons:
+            print(f"  progress={person.progress:.2f} ({person.source}) height={person.height:.0f}px "
+                  f"gait_conf={person.conf:.2f}")
+        estimator.save_check_image(frame, CHECK_IMAGE)
+        print(f"saved {CHECK_IMAGE}: green = start line, red = end line, yellow = ankles")
+    finally:
+        camera.close()
+
+
+async def run() -> None:
+    from .link import DeviceLink
+    from .pose import Camera, PoseEstimator, PoseLoop
+    from .speech import TrialRecorder
+    from .trial import TrialController
+
+    config = load_config()
+    loop = asyncio.get_running_loop()
+    camera = Camera(config.camera_index, config.video_source, config.camera_rotate)
+    try:
+        estimator = PoseEstimator(config)
+        recorder = TrialRecorder(config.http_url, config.pi_token, config.mic_device)
+        link = DeviceLink(config.ws_url, lambda message: controller.handle(message))
+        pose = PoseLoop(camera, estimator, config.max_process_fps,
+                        lambda obs: loop.call_soon_threadsafe(controller.observe, obs))
+        controller = TrialController(config, link.send, pose, recorder)
+        logging.getLogger("main").info("connecting to %s", config.http_url)
+        main_task = asyncio.current_task()
+        assert main_task is not None
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            loop.add_signal_handler(sig, main_task.cancel)
+        await link.run()
+    finally:
+        camera.close()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="python -m temi_pi")
+    parser.add_argument("--check", action="store_true", help="grab one frame, run pose once, print what it sees")
+    parser.add_argument("--mic-test", type=int, metavar="SECONDS", help="record from the mic and print the level")
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    if args.mic_test:
+        from .speech import mic_test
+
+        mic_test(load_config().mic_device, args.mic_test)
+    elif args.check:
+        check()
+    else:
+        try:
+            asyncio.run(run())
+        except asyncio.CancelledError:
+            pass
+
+
+if __name__ == "__main__":
+    main()

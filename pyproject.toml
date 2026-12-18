@@ -1,0 +1,12 @@
+[project]
+name = "temi-pi-app"
+version = "0.1.0"
+description = "Raspberry Pi device for the Temi dual-task gait test: pose-based walk measurement and dual-task speech"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 120
