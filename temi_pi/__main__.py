@@ -43,7 +43,8 @@ def check() -> None:
 async def run() -> None:
     from .link import DeviceLink
     from .listen import UtteranceListener
-    from .pose import Camera, PoseEstimator, PoseLoop
+    from .pose import Camera, PoseEstimator, PoseLoop, preview_jpeg
+    from .preview import PreviewServer
     from .speech import TrialRecorder
     from .trial import TrialController
 
@@ -51,6 +52,7 @@ async def run() -> None:
     loop = asyncio.get_running_loop()
     camera = Camera(config.camera_index, config.video_source, config.camera_rotate)
     listener = UtteranceListener(config.http_url, config.pi_token, config.mic_device, enabled=config.listen)
+    preview: PreviewServer | None = None
     try:
         estimator = PoseEstimator(config)
         recorder = TrialRecorder(config.http_url, config.pi_token, config.mic_device)
@@ -59,6 +61,11 @@ async def run() -> None:
                         lambda obs: loop.call_soon_threadsafe(controller.observe, obs))
         controller = TrialController(config, link.send, pose, recorder, listener)
         listener.start()
+        if config.preview_port:
+            course = config.course
+            preview = PreviewServer(config.preview_port, config.pi_token,
+                                    lambda: preview_jpeg(camera, estimator, course), busy=lambda: pose.running)
+            preview.start()
         logging.getLogger("main").info("connecting to %s", config.http_url)
         main_task = asyncio.current_task()
         assert main_task is not None
@@ -66,6 +73,8 @@ async def run() -> None:
             loop.add_signal_handler(sig, main_task.cancel)
         await link.run()
     finally:
+        if preview is not None:
+            preview.close()
         listener.close()
         camera.close()
 

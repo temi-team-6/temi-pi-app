@@ -16,7 +16,8 @@ def config() -> Config:
     return Config(server="http://127.0.0.1:8000", pi_token="t", camera_index=0, camera_rotate=0, video_source="",
                   model_path=Path("m"), image_size=[256, 320], detection_conf=0.25, max_process_fps=10,
                   start_line=parse_line("0.2,0.95,0.8,0.95"), end_line=parse_line("0.3,0.6,0.7,0.6"), course_m=4.0,
-                  min_person_height=0.25, ankle_conf=0.3, mic_device="", listen=True)
+                  min_person_height=0.25, ankle_conf=0.3, mic_device="", listen=True,
+                  preview_port=None)
 
 
 class FakeClock:
