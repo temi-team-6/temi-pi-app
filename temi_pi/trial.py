@@ -8,6 +8,7 @@ from typing import Any, Protocol
 
 from .config import Config
 from .measure import Observation, TrialMeasurement
+from .speech import DUAL_TASK
 
 log = logging.getLogger("trial")
 
@@ -29,13 +30,21 @@ class Recorder(Protocol):
     def cancel(self) -> None: ...
 
 
+class Listener(Protocol):
+    def keep_alive(self) -> None: ...
+    def pause(self) -> None: ...
+    def resume(self) -> None: ...
+
+
 class TrialController:
-    def __init__(self, config: Config, send: Send, pose: Pose, recorder: Recorder,
+    def __init__(self, config: Config, send: Send, pose: Pose, recorder: Recorder, listener: Listener,
                  clock: Callable[[], float] = time.monotonic) -> None:
         self._config = config
         self._send = send
         self._pose = pose
         self._recorder = recorder
+        self._listener = listener
+        self._condition = ""
         self._clock = clock
         self._trial: TrialMeasurement | None = None
         self._ready_sent = False
@@ -49,7 +58,10 @@ class TrialController:
 
     async def handle(self, message: dict[str, Any]) -> None:
         payload = message.get("payload") or {}
-        match message.get("type"):
+        kind = message.get("type")
+        if isinstance(kind, str) and kind.startswith("trial."):
+            self._listener.keep_alive()
+        match kind:
             case "hello":
                 log.info("connected to server as %s", payload.get("device"))
             case "trial.start":
@@ -85,6 +97,7 @@ class TrialController:
             log.warning("trial %s replaced by trial %s", self._trial.trial_id, trial_id)
             self._discard()
         self._trial = TrialMeasurement(trial_id, course_m=self._config.course_m)
+        self._condition = condition
         self._ready_sent = False
         self._recorder.prepare(trial_id, condition)
         self._pose.start()
@@ -97,6 +110,8 @@ class TrialController:
             log.warning("trial.go for %s but the active trial is %s", trial_id, self.active_trial)
             return
         trial.go(self._clock())
+        if self._condition in DUAL_TASK:
+            self._listener.pause()  # 녹음이 마이크를 쓴다
         self._recorder.go(trial_id)
         self._cancel_timer()
         self._timer = self._spawn(self._expire_after(trial_id, trial.timeout_s + 0.5, before_go=False))
@@ -115,6 +130,7 @@ class TrialController:
         self._cancel_timer()
         self._trial = None
         payload = self._recorder.finish(trial.result())
+        self._listener.resume()
         log.info("trial %s done: speed=%s stopped=%s persons=%s conf=%s early=%s", trial.trial_id,
                  payload["speed_mps"], payload["stopped"], payload["max_persons"], payload["min_confidence"],
                  payload["early_start"])
@@ -124,6 +140,7 @@ class TrialController:
         self._pose.stop()
         self._cancel_timer()
         self._recorder.cancel()
+        self._listener.resume()
         self._trial = None
 
     async def _expire_after(self, trial_id: int, seconds: float, *, before_go: bool) -> None:

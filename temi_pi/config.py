@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parent.parent
 KEYS = (
     "SERVER", "PI_TOKEN", "CAMERA_INDEX", "CAMERA_ROTATE", "VIDEO_SOURCE", "MODEL_PATH", "IMAGE_SIZE", "DETECTION_CONF",
     "MAX_PROCESS_FPS", "START_LINE", "END_LINE", "COURSE_M", "MIN_PERSON_HEIGHT", "ANKLE_CONF",
-    "MIC_DEVICE",
+    "MIC_DEVICE", "LISTEN",
 )
 
 
@@ -51,6 +51,7 @@ class Config:
     min_person_height: float
     ankle_conf: float
     mic_device: str
+    listen: bool
 
     @property
     def course(self) -> Course:
@@ -106,4 +107,5 @@ def load_config(env_path: Path | None = None) -> Config:
         min_person_height=float(get("MIN_PERSON_HEIGHT", "0.25")),
         ankle_conf=float(get("ANKLE_CONF", "0.30")),
         mic_device=get("MIC_DEVICE", ""),
+        listen=get("LISTEN", "1") not in ("0", "false", "no"),
     )

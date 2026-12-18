@@ -28,6 +28,26 @@ DUAL_TASK = frozenset({"animals", "countdown"})
 USER_AGENT = "temi-pi-app/0.1"
 
 
+def upload(server: str, token: str, path: str, audio: bytes) -> None:
+    """wav 녹음을 서버에 올린다. 실패해도 측정 프로그램을 멈추지 않도록 기록만 남긴다(두 번까지 시도)."""
+    request = urllib.request.Request(
+        server + path, data=audio, method="POST",
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "audio/wav", "User-Agent": USER_AGENT},
+    )
+    for attempt in (1, 2):
+        try:
+            with urllib.request.urlopen(request, timeout=40) as response:
+                log.info("%s -> %s %s", path, response.status, response.read(300).decode(errors="ignore"))
+                return
+        except urllib.error.HTTPError as e:
+            log.warning("%s -> %s %s", path, e.code, e.read(200).decode(errors="ignore"))
+            if e.code < 500:
+                return
+        except (urllib.error.URLError, TimeoutError) as e:
+            log.warning("%s connection failed (attempt %s): %s", path, attempt, e)
+        time.sleep(1)
+
+
 def find_mic(configured: str = "") -> str:
     if configured:
         return configured
@@ -102,30 +122,12 @@ class TrialRecorder:
                 stderr = proc.stderr.read().decode(errors="ignore")[:200] if proc.stderr else ""
                 log.warning("trial %s: empty recording (%s)", trial_id, stderr)
                 return
-            self._upload(f"/api/trials/{trial_id}/speech", audio)
+            upload(self.server, self.token, f"/api/trials/{trial_id}/speech", audio)
         except Exception:
             log.exception("trial %s: recording upload failed", trial_id)
         finally:
             if os.path.exists(path):
                 os.remove(path)
-
-    def _upload(self, path: str, audio: bytes) -> None:
-        request = urllib.request.Request(
-            self.server + path, data=audio, method="POST",
-            headers={"Authorization": f"Bearer {self.token}", "Content-Type": "audio/wav", "User-Agent": USER_AGENT},
-        )
-        for attempt in (1, 2):
-            try:
-                with urllib.request.urlopen(request, timeout=40) as response:
-                    log.info("%s -> %s %s", path, response.status, response.read(300).decode(errors="ignore"))
-                    return
-            except urllib.error.HTTPError as e:
-                log.warning("%s -> %s %s", path, e.code, e.read(200).decode(errors="ignore"))
-                if e.code < 500:
-                    return
-            except (urllib.error.URLError, TimeoutError) as e:
-                log.warning("%s connection failed (attempt %s): %s", path, attempt, e)
-            time.sleep(1)
 
 
 def mic_test(device: str, seconds: int) -> None:

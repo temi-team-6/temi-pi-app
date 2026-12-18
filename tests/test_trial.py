@@ -16,7 +16,7 @@ def config() -> Config:
     return Config(server="http://127.0.0.1:8000", pi_token="t", camera_index=0, camera_rotate=0, video_source="",
                   model_path=Path("m"), image_size=[256, 320], detection_conf=0.25, max_process_fps=10,
                   start_line=parse_line("0.2,0.95,0.8,0.95"), end_line=parse_line("0.3,0.6,0.7,0.6"), course_m=4.0,
-                  min_person_height=0.25, ankle_conf=0.3, mic_device="")
+                  min_person_height=0.25, ankle_conf=0.3, mic_device="", listen=True)
 
 
 class FakeClock:
@@ -58,13 +58,29 @@ class FakeRecorder:
         self.calls.append(("cancel", None))
 
 
+class FakeListener:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def keep_alive(self) -> None:
+        self.calls.append("keep_alive")
+
+    def pause(self) -> None:
+        self.calls.append("pause")
+
+    def resume(self) -> None:
+        self.calls.append("resume")
+
+
 class Harness:
     def __init__(self) -> None:
         self.sent: list[tuple[str, dict[str, Any]]] = []
         self.clock = FakeClock()
         self.pose = FakePose()
         self.recorder = FakeRecorder()
-        self.controller = TrialController(config(), self.send, self.pose, self.recorder, clock=self.clock)
+        self.listener = FakeListener()
+        self.controller = TrialController(config(), self.send, self.pose, self.recorder, self.listener,
+                                          clock=self.clock)
 
     async def send(self, type_: str, payload: dict[str, Any]) -> None:
         self.sent.append((type_, payload))
@@ -110,6 +126,41 @@ def test_start_ready_go_completed_with_speech_fields() -> None:
         assert completed["speech_upload"] is True and completed["word_count"] is None
         assert [c[0] for c in h.recorder.calls] == ["prepare", "go", "finish"]
         assert not h.pose.running
+
+    asyncio.run(scenario())
+
+
+def test_listening_pauses_while_the_dual_task_walk_is_recorded() -> None:
+    async def scenario() -> None:
+        h = Harness()
+        await full_trial(h, "countdown")
+
+        assert h.listener.calls == ["keep_alive", "keep_alive", "pause", "resume"]
+
+    asyncio.run(scenario())
+
+
+def test_listening_continues_through_a_plain_walk() -> None:
+    async def scenario() -> None:
+        h = Harness()
+        await full_trial(h, "single")
+
+        assert "pause" not in h.listener.calls
+        assert h.listener.calls.count("keep_alive") == 2
+
+    asyncio.run(scenario())
+
+
+def test_abort_during_a_dual_task_walk_resumes_listening() -> None:
+    async def scenario() -> None:
+        h = Harness()
+        await h.controller.handle({"type": "trial.start", "payload": {"trial_id": 5, "condition": "animals"}})
+        h.see()
+        await h.controller.handle({"type": "trial.go", "payload": {"trial_id": 5}})
+        await h.controller.handle({"type": "trial.abort", "payload": {"trial_id": 5, "reason": "safety:fall"}})
+
+        assert h.listener.calls[-2:] == ["keep_alive", "resume"]
+        assert "pause" in h.listener.calls
 
     asyncio.run(scenario())
 

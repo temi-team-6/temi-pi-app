@@ -42,6 +42,7 @@ def check() -> None:
 
 async def run() -> None:
     from .link import DeviceLink
+    from .listen import UtteranceListener
     from .pose import Camera, PoseEstimator, PoseLoop
     from .speech import TrialRecorder
     from .trial import TrialController
@@ -49,13 +50,15 @@ async def run() -> None:
     config = load_config()
     loop = asyncio.get_running_loop()
     camera = Camera(config.camera_index, config.video_source, config.camera_rotate)
+    listener = UtteranceListener(config.http_url, config.pi_token, config.mic_device, enabled=config.listen)
     try:
         estimator = PoseEstimator(config)
         recorder = TrialRecorder(config.http_url, config.pi_token, config.mic_device)
         link = DeviceLink(config.ws_url, lambda message: controller.handle(message))
         pose = PoseLoop(camera, estimator, config.max_process_fps,
                         lambda obs: loop.call_soon_threadsafe(controller.observe, obs))
-        controller = TrialController(config, link.send, pose, recorder)
+        controller = TrialController(config, link.send, pose, recorder, listener)
+        listener.start()
         logging.getLogger("main").info("connecting to %s", config.http_url)
         main_task = asyncio.current_task()
         assert main_task is not None
@@ -63,6 +66,7 @@ async def run() -> None:
             loop.add_signal_handler(sig, main_task.cancel)
         await link.run()
     finally:
+        listener.close()
         camera.close()
 
 

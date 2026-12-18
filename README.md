@@ -11,6 +11,7 @@ Temi 위에 올리는 Raspberry Pi 5 프로그램. 이중과제 녹음·업로�
 | (끝선 통과 또는 15초) | 추론을 끄고 결과를 만든다. 이중과제 녹음은 끝선 뒤 1초 더 받은 뒤 `POST /api/trials/{id}/speech`로 올린다 | `trial.completed` |
 | `trial.abort` | 추론을 끄고 녹음을 버린다 | 없음 |
 | `game.start`, `game.abort` | 아직 버튼 패드(Arduino)를 붙이지 않아 로그만 남긴다 | 없음 |
+| (검사 중 참가자의 짧은 말) | `trial.*` 메시지가 온 뒤 2분 동안 마이크를 듣고, 소리 크기로 말 덩어리를 잘라(앞 0.3초 포함, 0.7초 조용하면 끝, 최대 8초) 백그라운드로 올린다. 이중과제 걸기를 녹음하는 동안은 멈춘다(마이크는 한 프로세스만 열 수 있다). `LISTEN=0`이면 끄다 | `POST /api/speech`(서버가 받아 적어 `speech.heard`로 처리, Temi 목소리는 서버가 걸러냄) |
 
 - 연결: 25초마다 `ping`, 끊기면 1·2·4·5초 간격으로 다시 붙는다. 끊긴 동안 만든 `trial.completed`는 다시 붙으면 보낸다.
 - **포즈 추론은 trial 하나가 진행되는 동안에만 돈다.** 카메라는 계속 열어 두어 노출이 맞은 상태를 유지한다. `trial.go`가 60초 안에 오지 않으면 추론을 끈다.
@@ -73,6 +74,5 @@ uv run --no-project --with pytest --with websockets python -m pytest -q   # 카�
 ## 아직 없는 것
 
 - Arduino RFID(`rfid.scanned`)와 버튼 패드 게임(`game.start` → `game.completed`)
-- 검사 중 짧은 말 업로드(`POST /api/speech`, 말소리 구간 자르기)
 - 주저앉음 감지(`safety.alert`)
 - 부팅 때 자동 실행(systemd)
