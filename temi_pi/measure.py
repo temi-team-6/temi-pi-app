@@ -103,8 +103,11 @@ class TrialMeasurement:
         if self.went_at is None or obs.t < self.went_at:
             if main is not None and main.progress < 0:
                 self.ready = True
-            if self.ready and main is not None and main.progress > EARLY_START_MARGIN:
-                self.early_start = True
+            if self.ready and main is not None:
+                if main.progress > EARLY_START_MARGIN:
+                    self.early_start = True
+                elif main.progress < 0:  # 안내를 듣는 동안 선을 밟았다가 물러선 것은 미리 출발이 아니다
+                    self.early_start = False
             if main is not None:
                 self._prev, self._last_person = (obs.t, main.progress), main
             return

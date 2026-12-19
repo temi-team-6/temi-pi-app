@@ -74,6 +74,16 @@ def test_crossing_the_start_line_before_go_is_an_early_start() -> None:
     assert trial.result()["early_start"] is True
 
 
+def test_stepping_over_the_start_line_and_back_before_go_is_not_an_early_start() -> None:
+    trial = new_trial()
+    trial.feed(frame(0.0, person(-0.05)))
+    trial.feed(frame(0.1, person(0.06)))  # 자리를 고치다 발끝이 선을 넘음
+    trial.feed(frame(0.2, person(-0.04)))
+    trial.go(10.0)
+
+    assert trial.result()["early_start"] is False
+
+
 def test_standing_still_inside_the_course_is_a_stop() -> None:
     trial = new_trial()
     trial.feed(frame(0.0, person(-0.05)))
