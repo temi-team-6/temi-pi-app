@@ -35,26 +35,26 @@ MIC_CHANNELS = 6  # ReSpeaker 6채널 펌웨어: 0번은 칩이 가공한 소리
 VOICE_RMS_DB = -20.0
 KEEP_RECORDINGS = 10
 USER_AGENT = "temi-pi-app/0.1"
+UPLOAD_TIMEOUT_S = 75.0
 
 
 def upload(server: str, token: str, path: str, audio: bytes) -> None:
-    """wav 녹음을 서버에 올린다. 실패해도 측정 프로그램을 멈추지 않도록 기록만 남긴다(두 번까지 시도)."""
+    """wav 녹음을 서버에 올린다. 실패해도 측정 프로그램을 멈추지 않도록 기록만 남긴다.
+
+    한 번만 보낸다: 서버는 응답이 늦어도 받아 적기를 이어 가고, 그사이 판정을 끝내고 다음 걷기로 넘어갈 수 있다.
+    같은 녹음을 다시 보내면 이미 끝난 걷기를 다시 받아 적게 된다. UPLOAD_TIMEOUT_S는 서버가 받아 적는 최대 시간보다 길다.
+    """
     request = urllib.request.Request(
         server + path, data=audio, method="POST",
         headers={"Authorization": f"Bearer {token}", "Content-Type": "audio/wav", "User-Agent": USER_AGENT},
     )
-    for attempt in (1, 2):
-        try:
-            with urllib.request.urlopen(request, timeout=40) as response:
-                log.info("%s -> %s %s", path, response.status, response.read(300).decode(errors="ignore"))
-                return
-        except urllib.error.HTTPError as e:
-            log.warning("%s -> %s %s", path, e.code, e.read(200).decode(errors="ignore"))
-            if e.code < 500:
-                return
-        except (urllib.error.URLError, TimeoutError) as e:
-            log.warning("%s connection failed (attempt %s): %s", path, attempt, e)
-        time.sleep(1)
+    try:
+        with urllib.request.urlopen(request, timeout=UPLOAD_TIMEOUT_S) as response:
+            log.info("%s -> %s %s", path, response.status, response.read(300).decode(errors="ignore"))
+    except urllib.error.HTTPError as e:
+        log.warning("%s -> %s %s", path, e.code, e.read(200).decode(errors="ignore"))
+    except (urllib.error.URLError, TimeoutError) as e:
+        log.warning("%s upload failed: %s", path, e)
 
 
 def find_mic(configured: str = "") -> str:
