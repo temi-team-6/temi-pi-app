@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import glob
 import logging
 import threading
 import time
@@ -19,6 +20,8 @@ log = logging.getLogger("pose")
 CLOCK_SKEW_LIMIT_S = 1.0
 ANKLE_MARK_S = 0.5
 PREVIEW_JPEG_QUALITY = 70
+CAMERA_BY_ID = "/dev/v4l/by-id/*-video-index0"
+REOPEN_AFTER_S = 1.0
 ROTATIONS = {0: None, 90: cv2.ROTATE_90_CLOCKWISE, 180: cv2.ROTATE_180, 270: cv2.ROTATE_90_COUNTERCLOCKWISE}
 
 
@@ -32,12 +35,8 @@ class Camera:
             self._cap = cv2.VideoCapture(video)
             self._video_fps = self._cap.get(cv2.CAP_PROP_FPS) or 30.0
         else:
-            self._cap = cv2.VideoCapture(index, cv2.CAP_V4L2)
-            self._cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-            self._cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-            self._cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-            self._cap.set(cv2.CAP_PROP_FPS, 30)
-            self._cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            self._index = index
+            self._cap = self._open_camera()
         if not self._cap.isOpened():
             raise RuntimeError(f"camera {video or index} failed to open")
         self._lock = threading.Lock()
@@ -58,6 +57,24 @@ class Camera:
         self._thread.join(timeout=2)
         self._cap.release()
 
+    def _open_camera(self) -> cv2.VideoCapture:
+        """Opens the USB camera by its stable name when there is one: after a USB reset (a power dip) it can come
+        back under another /dev/videoN, and CAMERA_INDEX would then point at nothing."""
+        named = sorted(glob.glob(CAMERA_BY_ID))
+        cap = cv2.VideoCapture(named[0] if named else self._index, cv2.CAP_V4L2)
+        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+        cap.set(cv2.CAP_PROP_FPS, 30)
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        return cap
+
+    def _reopen(self) -> None:
+        self._cap.release()
+        self._cap = self._open_camera()
+        self._driver_clock = None
+        log.warning("camera reopened (%s)", "ok" if self._cap.isOpened() else "not found yet")
+
     def _capture_time(self, read_at: float) -> float:
         if self._video:
             return read_at
@@ -69,6 +86,7 @@ class Camera:
 
     def _loop(self) -> None:
         next_due = time.monotonic()
+        failed_since: float | None = None
         while self._running:
             if self._video:
                 next_due += 1.0 / self._video_fps
@@ -79,9 +97,17 @@ class Camera:
                 if self._video:
                     self._cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
                     continue
-                log.error("camera read failed")
+                if failed_since is None:
+                    failed_since = read_at
+                    log.error("camera read failed")
+                elif read_at - failed_since >= REOPEN_AFTER_S:
+                    self._reopen()
+                    failed_since = time.monotonic()
                 time.sleep(0.5)
                 continue
+            if failed_since is not None:
+                log.info("camera frames again")
+                failed_since = None
             t = self._capture_time(read_at)
             if self._rotation is not None:
                 frame = cv2.rotate(frame, self._rotation)
