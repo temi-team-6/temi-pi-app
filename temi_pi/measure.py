@@ -17,6 +17,9 @@ EARLY_START_MARGIN = 0.05
 STOP_WINDOW_S = 1.0
 STOP_SPEED_MPS = 0.15
 STOP_CONFIRM_S = 0.5
+MAX_STEP = 0.35
+OVERLAP_PX = 20.0
+NEAR_DEPTH = 0.3
 
 
 @dataclass(frozen=True)
@@ -25,16 +28,14 @@ class Person:
     source: str
     conf: float
     height: float
+    left: float = 0.0
+    right: float = 0.0
 
 
 @dataclass(frozen=True)
 class Observation:
     t: float
     persons: tuple[Person, ...]
-
-    @property
-    def main(self) -> Person | None:
-        return max(self.persons, key=lambda p: p.height, default=None)
 
 
 class TrialMeasurement:
@@ -68,13 +69,27 @@ class TrialMeasurement:
             self.done = True
             self.timed_out = True
 
+    def walker(self, obs: Observation) -> Person | None:
+        """The person being measured. Once followed, the one whose position continues from the last frame
+        (never the biggest one: a bystander near the camera looks bigger than the walker far away). Before
+        that, the person before the start line who is nearest to it. Other people may be in the frame.
+        """
+        if self._prev is not None:
+            last = self._prev[1]
+            near = [p for p in obs.persons if abs(p.progress - last) <= MAX_STEP]
+            return min(near, key=lambda p: abs(p.progress - last), default=None)
+        waiting = [p for p in obs.persons if p.progress < 0]
+        return max(waiting, key=lambda p: p.progress, default=None)
+
     def feed(self, obs: Observation) -> None:
         if self.done:
             return
-        main = obs.main
+        if self._prev is not None and obs.t - self._prev[0] > GAP_RESET_S and self.went_at is None:
+            self._prev = None
+        main = self.walker(obs)
 
         if self.went_at is None or obs.t < self.went_at:
-            if main is not None and len(obs.persons) == 1 and main.progress < 0:
+            if main is not None and main.progress < 0:
                 self.ready = True
             if self.ready and main is not None and main.progress > EARLY_START_MARGIN:
                 self.early_start = True
@@ -82,10 +97,10 @@ class TrialMeasurement:
             return
 
         self.frames += 1
-        self.max_persons = max(self.max_persons, len(obs.persons))
         if main is None:
             self.expire(obs.t)
             return
+        self.max_persons = max(self.max_persons, 1 + sum(1 for p in obs.persons if p is not main and _in_the_way(p, main)))
         if self.min_conf is None or main.conf < self.min_conf:
             self.min_conf = main.conf
         self.position_m = min(max(main.progress, 0.0), 1.0) * self.course_m
@@ -139,6 +154,12 @@ class TrialMeasurement:
                 "end_source": self.end_source,
             },
         }
+
+
+def _in_the_way(other: Person, walker: Person) -> bool:
+    """Another person overlapping the walker's path: side by side in the frame and at about the same depth."""
+    beside = other.left < walker.right + OVERLAP_PX and other.right > walker.left - OVERLAP_PX
+    return beside and abs(other.progress - walker.progress) <= NEAR_DEPTH
 
 
 def _interpolate(prev: tuple[float, float], cur: tuple[float, float], line: float) -> float:

@@ -120,7 +120,8 @@ class PoseEstimator:
                 conf = confs[i] if confs is not None else [1.0] * 17
                 value, source = reference_progress(points[i], conf, (x1, y1, x2, y2), progress=progress,
                                                    ankle_conf=self._config.ankle_conf)
-                persons.append(Person(progress=value, source=source, conf=gait_confidence(conf), height=y2 - y1))
+                persons.append(Person(progress=value, source=source, conf=gait_confidence(conf), height=y2 - y1,
+                                      left=x1, right=x2))
         return Observation(t=t, persons=tuple(persons))
 
     def use_course(self, course: Course) -> None:
