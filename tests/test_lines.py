@@ -3,6 +3,7 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
+from temi_pi.course import Course
 from temi_pi.lines import KEEP_S, CourseTracker, find_course, find_strips
 
 W, H = 640, 480
@@ -121,22 +122,66 @@ class FakeClock:
         return self.now
 
 
-def test_tracker_keeps_the_last_find_while_a_person_covers_the_tape() -> None:
-    frames = [both_lines()]
-    applied = []
-    clock = FakeClock()
-    tracker = CourseTracker(lambda: frames[-1], LOW, HIGH, FLOOR_TOP, applied.append, clock=clock)
+MOVED_NEAR = ((240, 415), (442, 358))
 
-    first = tracker.locate()
+
+def shifted() -> np.ndarray:
+    return tape(tape(floor(), MOVED_NEAR, 8), ((70, 246), (182, 240)), 5)
+
+
+class Tracked:
+    def __init__(self) -> None:
+        self.frames = [both_lines()]
+        self.applied: list[Course] = []
+        self.clock = FakeClock()
+        self.tracker = CourseTracker(lambda: self.frames[-1], LOW, HIGH, FLOOR_TOP, self.applied.append,
+                                     clock=self.clock)
+
+    def look(self, frame: np.ndarray | None = None, times: int = 1) -> Course | None:
+        if frame is not None:
+            self.frames.append(frame)
+        found = None
+        for _ in range(times):
+            self.clock.now += 0.2
+            found = self.tracker.locate()
+        return found
+
+
+def test_lines_count_only_after_three_agreeing_finds() -> None:
+    t = Tracked()
+
+    assert t.look(times=2) is None
+    found = t.look()
+    assert found is not None and close_to(found.start, NEAR) and close_to(found.end, FAR)
+    assert t.applied == [found]
+
+
+def test_one_odd_find_waits_instead_of_moving_the_lines() -> None:
+    t = Tracked()
+    first = t.look(times=3)
+
+    assert t.look(shifted()) is None
+    assert t.look(both_lines()) == first
+
+
+def test_after_the_view_turns_the_old_lines_are_not_used() -> None:
+    t = Tracked()
+    t.look(times=3)
+
+    assert t.look(shifted(), times=2) is None
+    moved = t.look()
+    assert moved is not None and close_to(moved.start, MOVED_NEAR)
+
+
+def test_a_covered_tape_keeps_the_last_agreed_lines_for_a_while() -> None:
+    t = Tracked()
+    first = t.look(times=3)
     covered = both_lines()
-    cv2.rectangle(covered, (200, 370), (460, 450), (40, 40, 40), -1)
-    frames.append(covered)
-    clock.now = KEEP_S - 1
+    cv2.rectangle(covered, (200, 370), (480, 450), (40, 40, 40), -1)
 
-    assert first is not None and applied == [first]
-    assert tracker.locate() == first
-    clock.now = KEEP_S + 1
-    assert tracker.locate() is None
+    assert t.look(covered, times=20) == first
+    t.clock.now += KEEP_S
+    assert t.tracker.locate() is None
 
 
 def test_tracker_without_a_frame_finds_nothing() -> None:
