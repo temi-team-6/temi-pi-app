@@ -7,6 +7,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any, Protocol
 
 from .config import Config
+from .course import Course
 from .measure import Observation, TrialMeasurement
 from .speech import DUAL_TASK
 
@@ -14,6 +15,7 @@ log = logging.getLogger("trial")
 
 PROGRESS_INTERVAL_S = 0.5
 NO_GO_LIMIT_S = 60.0
+COURSE_RETRY_S = 0.5
 
 Send = Callable[[str, dict[str, Any]], Awaitable[None]]
 
@@ -36,9 +38,16 @@ class Listener(Protocol):
     def resume(self) -> None: ...
 
 
+class CourseSource(Protocol):
+    def locate(self) -> Course | None: ...
+
+
 class TrialController:
     def __init__(self, config: Config, send: Send, pose: Pose, recorder: Recorder, listener: Listener,
-                 clock: Callable[[], float] = time.monotonic) -> None:
+                 courses: CourseSource | None = None, clock: Callable[[], float] = time.monotonic) -> None:
+        self._courses = courses
+        self._course_ready = True
+        self._course_tried = 0.0
         self._config = config
         self._send = send
         self._pose = pose
@@ -79,6 +88,9 @@ class TrialController:
         trial = self._trial
         if trial is None:
             return
+        if not self._course_ready:
+            self._retry_course()
+            return
         trial.feed(observation)
         if trial.ready and not self._ready_sent and trial.went_at is None:
             self._ready_sent = True
@@ -99,6 +111,10 @@ class TrialController:
         self._trial = TrialMeasurement(trial_id, course_m=self._config.course_m)
         self._condition = condition
         self._ready_sent = False
+        self._course_tried = self._clock()
+        self._course_ready = self._courses is None or self._courses.locate() is not None
+        if not self._course_ready:
+            log.warning("trial %s: tape lines not found, waiting for them before measuring", trial_id)
         self._recorder.prepare(trial_id, condition)
         self._pose.start()
         self._timer = self._spawn(self._expire_after(trial_id, NO_GO_LIMIT_S, before_go=True))
@@ -116,6 +132,15 @@ class TrialController:
         self._cancel_timer()
         self._timer = self._spawn(self._expire_after(trial_id, trial.timeout_s + 0.5, before_go=False))
         log.info("trial %s: go", trial_id)
+
+    def _retry_course(self) -> None:
+        now = self._clock()
+        if self._courses is None or now - self._course_tried < COURSE_RETRY_S:
+            return
+        self._course_tried = now
+        if self._courses.locate() is not None:
+            self._course_ready = True
+            log.info("trial %s: tape lines found", self.active_trial)
 
     def _abort(self, trial_id: int, reason: str) -> None:
         if self._trial is None or self._trial.trial_id != trial_id:

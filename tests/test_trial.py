@@ -5,11 +5,12 @@ from pathlib import Path
 from typing import Any
 
 from temi_pi.config import Config
-from temi_pi.course import parse_line
+from temi_pi.course import Course, parse_line
 from temi_pi.measure import Observation, Person
 from temi_pi.trial import TrialController
 
 BEFORE_START = -0.1
+COURSE = Course(start=parse_line("0.2,0.95,0.8,0.95"), end=parse_line("0.3,0.6,0.7,0.6"))
 
 
 def config() -> Config:
@@ -17,7 +18,8 @@ def config() -> Config:
                   model_path=Path("m"), image_size=[256, 320], detection_conf=0.25, max_process_fps=10,
                   start_line=parse_line("0.2,0.95,0.8,0.95"), end_line=parse_line("0.3,0.6,0.7,0.6"), course_m=4.0,
                   min_person_height=0.25, ankle_conf=0.3, mic_device="", listen=True,
-                  preview_port=None)
+                  preview_port=None, line_detect=False, tape_hsv_low=(80, 70, 60), tape_hsv_high=(110, 255, 255),
+                  floor_top=0.35)
 
 
 class FakeClock:
@@ -73,14 +75,24 @@ class FakeListener:
         self.calls.append("resume")
 
 
+class FakeCourses:
+    def __init__(self, found: list[bool]) -> None:
+        self.found = found
+        self.calls = 0
+
+    def locate(self) -> Course | None:
+        self.calls += 1
+        return COURSE if self.found.pop(0) else None
+
+
 class Harness:
-    def __init__(self) -> None:
+    def __init__(self, courses: FakeCourses | None = None) -> None:
         self.sent: list[tuple[str, dict[str, Any]]] = []
         self.clock = FakeClock()
         self.pose = FakePose()
         self.recorder = FakeRecorder()
         self.listener = FakeListener()
-        self.controller = TrialController(config(), self.send, self.pose, self.recorder, self.listener,
+        self.controller = TrialController(config(), self.send, self.pose, self.recorder, self.listener, courses,
                                           clock=self.clock)
 
     async def send(self, type_: str, payload: dict[str, Any]) -> None:
@@ -162,6 +174,39 @@ def test_abort_during_a_dual_task_walk_resumes_listening() -> None:
 
         assert h.listener.calls[-2:] == ["keep_alive", "resume"]
         assert "pause" in h.listener.calls
+
+    asyncio.run(scenario())
+
+
+def test_ready_waits_until_the_tape_lines_are_found() -> None:
+    async def scenario() -> None:
+        courses = FakeCourses([False, False, True])
+        h = Harness(courses)
+        await h.controller.handle({"type": "trial.start", "payload": {"trial_id": 5, "condition": "single"}})
+        h.see()
+        h.clock.now += 0.6
+        h.see()
+        await h.settle()
+        assert h.sent == [] and courses.calls == 2
+
+        h.clock.now += 0.6
+        h.see()
+        h.see()
+        await h.settle()
+        assert h.types() == ["trial.ready"] and courses.calls == 3
+
+    asyncio.run(scenario())
+
+
+def test_tape_lines_are_not_looked_for_more_than_twice_a_second() -> None:
+    async def scenario() -> None:
+        courses = FakeCourses([False] * 10)
+        h = Harness(courses)
+        await h.controller.handle({"type": "trial.start", "payload": {"trial_id": 5, "condition": "single"}})
+        for _ in range(5):
+            h.see()
+
+        assert courses.calls == 1
 
     asyncio.run(scenario())
 

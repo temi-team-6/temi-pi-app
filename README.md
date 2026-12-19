@@ -58,12 +58,22 @@ cp .env.example .env    # PI_TOKEN, SERVER, 선 위치를 맞춘다
 
 측정 프로그램이 도는 동안 카메라 화면은 브라우저로 본다: `http://<Pi IP>:8080/?token=<PI_TOKEN>`. 초록 시작선, 빨강 끝선, 측정 중이면 노랑 발목이 그려진다(평소 초당 5장, 측정 중 2장). 참가자가 찍히므로 토큰이 없으면 보이지 않는다. `PREVIEW_PORT`를 비우면 끈다.
 
+### 선 자동 검출 (`LINE_DETECT=1`)
+
+카메라가 Temi에 달려 있어 Temi가 서는 방향이 조금만 달라도 화면 속 선이 바닥 표시에서 벗어난다. 그래서 시작선과 끝선을 바닥에 청테이프로 붙이고, Pi가 그 테이프를 찾아 선을 정한다.
+
+- 색(`TAPE_HSV_LOW`~`TAPE_HSV_HIGH`)으로 테이프 픽셀을 고르고, 길고 가로에 가까운 띠만 선으로 본다. 발에 가려 끊긴 조각은 한 선으로 합친다. 문틀(세로), 흩어진 점, 화면 위쪽(`FLOOR_TOP`)은 무시한다.
+- 두 띠 중 화면 아래쪽(카메라에 가까운) 띠가 시작선, 위쪽이 끝선이다.
+- 검사가 없을 때 1초마다 다시 찾고, `trial.start`를 받으면 그 자리에서 한 번 더 찾는다. 사람이 테이프를 가려 못 찾으면 60초 안에 찾은 선을 쓴다. 그래도 없으면 찾을 때까지 `trial.ready`를 보내지 않는다.
+- 실시간 화면에는 지금 쓰는 선이 그려지고, 테이프를 못 찾으면 `TAPE LINES NOT FOUND`가 뜬다. `/frame.jpg?raw=1`은 선을 그리지 않은 원본이라 테이프 색을 맞출 때 쓴다.
+- 끝선은 멀어서 화면에서 얇고 색이 옅다. 테이프를 2~4줄 겹쳐 15~20cm 폭으로 붙여야 잡힌다.
+
 선 위치(`START_LINE`, `END_LINE`)는 카메라 화면 캡처에 바닥 위 두 선을 그어 양 끝점을 화면 폭·높이 대비 비율(0~1)로 넣는다(회전한 뒤의 화면 기준). `--check`가 저장하는 `check.jpg`에서 선(초록 = 시작, 빨강 = 끝)이 바닥 표시와 겹치는지 확인한다. `COURSE_M`은 두 선 사이 실제 거리. 카메라나 Temi 위치가 바뀌면 다시 긋는다.
 
 ## 시험
 
 ```bash
-uv run --no-project --with pytest --with websockets python -m pytest -q   # 카메라·모델 없이 측정·흐름 로직만
+uv run --no-project --with pytest --with websockets --with numpy --with opencv-python-headless python -m pytest -q   # 카메라·모델 없이 측정·흐름 로직만
 ```
 
 로컬 서버로 통합 시험할 때(운영 서버를 건드리지 않음):

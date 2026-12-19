@@ -19,12 +19,13 @@ PAGE = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="wi
 
 
 class PreviewServer:
-    """Serves the newest camera frame with the course drawn on it: / page, /stream MJPEG, /frame.jpg snapshot.
+    """Serves the newest camera frame with the course drawn on it: / page, /stream MJPEG, /frame.jpg snapshot
+    (/frame.jpg?raw=1 without drawing, for tuning the tape colour).
 
     The camera sees participants, so every request needs ?token=<PI_TOKEN>.
     """
 
-    def __init__(self, port: int, token: str, render: Callable[[], bytes | None], *,
+    def __init__(self, port: int, token: str, render: Callable[[bool], bytes | None], *,
                  busy: Callable[[], bool] = lambda: False, fps: float = 5.0, busy_fps: float = 2.0) -> None:
         self._token = token
         self._render = render
@@ -57,7 +58,8 @@ class PreviewServer:
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self) -> None:
                 url = urlsplit(self.path)
-                token = parse_qs(url.query).get("token", [""])[0]
+                query = parse_qs(url.query)
+                token = query.get("token", [""])[0]
                 if not hmac.compare_digest(token.encode(), preview._token.encode()):
                     self.send_error(403, "token required")
                     return
@@ -65,7 +67,7 @@ class PreviewServer:
                     case "/":
                         self._send(200, "text/html; charset=utf-8", PAGE.format(token=quote(token)).encode())
                     case "/frame.jpg":
-                        jpeg = preview._render()
+                        jpeg = preview._render(query.get("raw", [""])[0] == "1")
                         if jpeg is None:
                             self.send_error(503, "no camera frame yet")
                         else:
@@ -90,7 +92,7 @@ class PreviewServer:
                 self.end_headers()
                 try:
                     while not preview._closed.is_set():
-                        jpeg = preview._render()
+                        jpeg = preview._render(False)
                         if jpeg is not None:
                             self.wfile.write(f"--{BOUNDARY}\r\nContent-Type: image/jpeg\r\n"
                                              f"Content-Length: {len(jpeg)}\r\n\r\n".encode() + jpeg + b"\r\n")

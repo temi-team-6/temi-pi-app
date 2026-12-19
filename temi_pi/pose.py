@@ -94,7 +94,7 @@ class PoseEstimator:
         from ultralytics import YOLO
 
         self._config = config
-        self._course = config.course
+        self.course = config.course
         self._model = YOLO(str(config.model_path), task="pose")
         self._model.predict(np.zeros((480, 640, 3), dtype=np.uint8), imgsz=config.image_size, verbose=False)
         self._ankles: tuple[float, list[tuple[int, int]]] = (0.0, [])
@@ -106,7 +106,7 @@ class PoseEstimator:
                                      verbose=False)[0]
 
         def progress(x: float, y: float) -> float:
-            return self._course.progress(x, y, width, height)
+            return self.course.progress(x, y, width, height)
 
         persons: list[Person] = []
         if result.boxes is not None and result.keypoints is not None:
@@ -123,6 +123,9 @@ class PoseEstimator:
                 persons.append(Person(progress=value, source=source, conf=gait_confidence(conf), height=y2 - y1))
         return Observation(t=t, persons=tuple(persons))
 
+    def use_course(self, course: Course) -> None:
+        self.course = course
+
     def recent_ankles(self, t: float) -> list[tuple[int, int]]:
         seen_at, ankles = self._ankles
         return ankles if abs(t - seen_at) <= ANKLE_MARK_S else []
@@ -131,28 +134,33 @@ class PoseEstimator:
         result = self._model.predict(frame, imgsz=self._config.image_size, conf=self._config.detection_conf,
                                      verbose=False)[0]
         ankles = ankle_pixels(result.keypoints.xy.tolist()) if result.keypoints is not None else []
-        cv2.imwrite(str(path), draw_course(frame, self._course, ankles))
+        cv2.imwrite(str(path), draw_course(frame, self.course, ankles))
 
 
 def ankle_pixels(points: list[list[list[float]]]) -> list[tuple[int, int]]:
     return [(round(person[j][0]), round(person[j][1])) for person in points for j in ANKLES]
 
 
-def draw_course(frame: np.ndarray, course: Course, ankles: list[tuple[int, int]]) -> np.ndarray:
+def draw_course(frame: np.ndarray, course: Course, ankles: list[tuple[int, int]],
+                warning: str | None = None) -> np.ndarray:
     image = frame.copy()
     height, width = image.shape[:2]
     for (a, b), color in zip(course.pixels(width, height), ((0, 200, 0), (0, 0, 255))):
         cv2.line(image, a, b, color, 2)
     for point in ankles:
         cv2.circle(image, point, 5, (0, 255, 255), -1)
+    if warning:
+        cv2.putText(image, warning, (10, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
     return image
 
 
-def preview_jpeg(camera: Camera, estimator: PoseEstimator, course: Course) -> bytes | None:
+def preview_jpeg(camera: Camera, estimator: PoseEstimator, *, raw: bool = False,
+                 warning: str | None = None) -> bytes | None:
     _, t, frame = camera.latest()
     if frame is None:
         return None
-    ok, buffer = cv2.imencode(".jpg", draw_course(frame, course, estimator.recent_ankles(t)),
+    image = frame if raw else draw_course(frame, estimator.course, estimator.recent_ankles(t), warning)
+    ok, buffer = cv2.imencode(".jpg", image,
                               [cv2.IMWRITE_JPEG_QUALITY, PREVIEW_JPEG_QUALITY])
     return buffer.tobytes() if ok else None
 

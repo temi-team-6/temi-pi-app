@@ -10,8 +10,10 @@ ROOT = Path(__file__).resolve().parent.parent
 KEYS = (
     "SERVER", "PI_TOKEN", "CAMERA_INDEX", "CAMERA_ROTATE", "VIDEO_SOURCE", "MODEL_PATH", "IMAGE_SIZE", "DETECTION_CONF",
     "MAX_PROCESS_FPS", "START_LINE", "END_LINE", "COURSE_M", "MIN_PERSON_HEIGHT", "ANKLE_CONF",
-    "MIC_DEVICE", "LISTEN", "PREVIEW_PORT",
+    "MIC_DEVICE", "LISTEN", "PREVIEW_PORT", "LINE_DETECT", "TAPE_HSV_LOW", "TAPE_HSV_HIGH",
+    "FLOOR_TOP",
 )
+HSV = tuple[int, int, int]
 
 
 def load_env_file(path: Path) -> dict[str, str]:
@@ -25,6 +27,13 @@ def load_env_file(path: Path) -> dict[str, str]:
         key, value = line.split("=", 1)
         values[key.strip()] = value.strip().strip('"').strip("'")
     return values
+
+
+def parse_hsv(text: str) -> HSV:
+    values = [int(v) for v in text.split(",")]
+    if len(values) != 3:
+        raise ValueError(f"an HSV colour is h,s,v (OpenCV: h 0-179, s and v 0-255), got {text!r}")
+    return values[0], values[1], values[2]
 
 
 def parse_imgsz(text: str) -> int | list[int]:
@@ -53,6 +62,10 @@ class Config:
     mic_device: str
     listen: bool
     preview_port: int | None
+    line_detect: bool
+    tape_hsv_low: HSV
+    tape_hsv_high: HSV
+    floor_top: float
 
     @property
     def course(self) -> Course:
@@ -89,6 +102,9 @@ def load_config(env_path: Path | None = None) -> Config:
     camera_rotate = int(get("CAMERA_ROTATE", "0"))
     if camera_rotate not in (0, 90, 180, 270):
         raise ValueError("CAMERA_ROTATE must be 0, 90, 180 or 270")
+    floor_top = float(get("FLOOR_TOP", "0.35"))
+    if not 0.0 <= floor_top < 1.0:
+        raise ValueError("FLOOR_TOP must be between 0 and 1")
     token = get("PI_TOKEN", "")
     if not token:
         raise ValueError("PI_TOKEN is empty: set it in .env")
@@ -110,4 +126,8 @@ def load_config(env_path: Path | None = None) -> Config:
         mic_device=get("MIC_DEVICE", ""),
         listen=get("LISTEN", "1") not in ("0", "false", "no"),
         preview_port=int(get("PREVIEW_PORT", "8080") or 0) or None,
+        line_detect=get("LINE_DETECT", "0") not in ("0", "false", "no"),
+        tape_hsv_low=parse_hsv(get("TAPE_HSV_LOW", "80,70,60")),
+        tape_hsv_high=parse_hsv(get("TAPE_HSV_HIGH", "110,255,255")),
+        floor_top=floor_top,
     )

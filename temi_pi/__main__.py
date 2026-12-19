@@ -24,11 +24,18 @@ def check() -> None:
         _, t, frame = camera.latest()
         if frame is None:
             raise SystemExit("no frame from the camera within 5s")
+        if config.line_detect:
+            from .lines import find_course
+
+            found = find_course(frame, config.tape_hsv_low, config.tape_hsv_high, config.floor_top)
+            print("tape lines: " + ("not found, using START_LINE/END_LINE" if found is None else "found"))
+            if found is not None:
+                estimator.use_course(found)
         started = time.perf_counter()
         observation = estimator.observe(frame, t)
         elapsed_ms = (time.perf_counter() - started) * 1000
         height, width = frame.shape[:2]
-        start, end = config.course.pixels(width, height)
+        start, end = estimator.course.pixels(width, height)
         print(f"frame {width}x{height}, inference {elapsed_ms:.0f}ms, persons {len(observation.persons)}")
         print(f"start line {start[0]}-{start[1]}px, end line {end[0]}-{end[1]}px")
         for person in observation.persons:
@@ -41,6 +48,7 @@ def check() -> None:
 
 
 async def run() -> None:
+    from .lines import CourseTracker
     from .link import DeviceLink
     from .listen import UtteranceListener
     from .pose import Camera, PoseEstimator, PoseLoop, preview_jpeg
@@ -53,18 +61,25 @@ async def run() -> None:
     camera = Camera(config.camera_index, config.video_source, config.camera_rotate)
     listener = UtteranceListener(config.http_url, config.pi_token, config.mic_device, enabled=config.listen)
     preview: PreviewServer | None = None
+    tracker: CourseTracker | None = None
     try:
         estimator = PoseEstimator(config)
         recorder = TrialRecorder(config.http_url, config.pi_token, config.mic_device)
         link = DeviceLink(config.ws_url, lambda message: controller.handle(message))
         pose = PoseLoop(camera, estimator, config.max_process_fps,
                         lambda obs: loop.call_soon_threadsafe(controller.observe, obs))
-        controller = TrialController(config, link.send, pose, recorder, listener)
+        if config.line_detect:
+            tracker = CourseTracker(lambda: camera.latest()[2], config.tape_hsv_low, config.tape_hsv_high,
+                                    config.floor_top, estimator.use_course)
+            tracker.start(paused=lambda: pose.running)
+        controller = TrialController(config, link.send, pose, recorder, listener, tracker)
         listener.start()
         if config.preview_port:
-            course = config.course
-            preview = PreviewServer(config.preview_port, config.pi_token,
-                                    lambda: preview_jpeg(camera, estimator, course), busy=lambda: pose.running)
+            def render(raw: bool) -> bytes | None:
+                lost = tracker is not None and tracker.recent() is None
+                return preview_jpeg(camera, estimator, raw=raw, warning="TAPE LINES NOT FOUND" if lost else None)
+
+            preview = PreviewServer(config.preview_port, config.pi_token, render, busy=lambda: pose.running)
             preview.start()
         logging.getLogger("main").info("connecting to %s", config.http_url)
         main_task = asyncio.current_task()
@@ -75,6 +90,8 @@ async def run() -> None:
     finally:
         if preview is not None:
             preview.close()
+        if tracker is not None:
+            tracker.close()
         listener.close()
         camera.close()
 
