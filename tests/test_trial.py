@@ -19,7 +19,7 @@ def config() -> Config:
                   start_line=parse_line("0.2,0.95,0.8,0.95"), end_line=parse_line("0.3,0.6,0.7,0.6"), course_m=4.0,
                   min_person_height=0.25, ankle_conf=0.3, mic_device="", listen=True,
                   preview_port=None, line_detect=False, tape_hsv_low=(80, 70, 60), tape_hsv_high=(110, 255, 255),
-                  floor_top=0.35)
+                  floor_top=0.35, arduino_port="")
 
 
 class FakeClock:
@@ -207,6 +207,43 @@ def test_tape_lines_are_not_looked_for_more_than_twice_a_second() -> None:
             h.see()
 
         assert courses.calls == 1
+
+    asyncio.run(scenario())
+
+
+class FakePad:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, Any]] = []
+
+    def begin(self, game_id: int, level: int) -> None:
+        self.calls.append(("begin", (game_id, level)))
+
+    def abort(self) -> None:
+        self.calls.append(("abort", None))
+
+
+def test_game_start_goes_to_the_button_pad_and_drops_an_unfinished_walk() -> None:
+    async def scenario() -> None:
+        h = Harness()
+        pad = FakePad()
+        h.controller._pad = pad
+        await h.controller.handle({"type": "trial.start", "payload": {"trial_id": 5, "condition": "single"}})
+        await h.controller.handle({"type": "game.start", "payload": {"game_id": 9, "game_type": "whack", "level": 2}})
+        await h.controller.handle({"type": "game.abort", "payload": {}})
+
+        assert pad.calls == [("begin", (9, 2)), ("abort", None)]
+        assert h.controller.active_trial is None and not h.pose.running
+
+    asyncio.run(scenario())
+
+
+def test_game_start_without_a_button_pad_tells_the_server_it_failed() -> None:
+    async def scenario() -> None:
+        h = Harness()
+        await h.controller.handle({"type": "game.start", "payload": {"game_id": 9, "game_type": "whack", "level": 1}})
+        await h.settle()
+
+        assert h.types() == ["game.failed"] and h.sent[0][1]["game_id"] == 9
 
     asyncio.run(scenario())
 

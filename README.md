@@ -10,7 +10,8 @@ Temi 위에 올리는 Raspberry Pi 5 프로그램. 이중과제 녹음·업로�
 | `trial.go` | 측정을 시작한다. 이중과제면 녹음을 시작한다 | `trial.progress` (0.5초마다, 트윈 지도용) |
 | (끝선 통과 또는 15초) | 추론을 끄고 결과를 만든다. 이중과제 녹음은 끝선 뒤 1초 더 받은 뒤 `POST /api/trials/{id}/speech`로 올린다 | `trial.completed` |
 | `trial.abort` | 추론을 끄고 녹음을 버린다 | 없음 |
-| `game.start`, `game.abort` | 아직 버튼 패드(Arduino)를 붙이지 않아 로그만 남긴다 | 없음 |
+| `game.start` | USB로 붙은 Arduino 버튼 패드에 `START,<난이도>`를 보내고, 라운드 결과를 모은다(`temi_pi/arduino.py`, 스케치와 올리는 법은 `arduino/README.md`). 걷기 측정 중이면 그 측정은 버린다 | `game.completed {game_id, rt_ms[], correct[], raw}`. 놓친 라운드의 반응 시간은 제한 시간. 패드가 없거나, 5초 안에 시작하지 않거나, 오류·연결 끊김·180초 초과면 `game.failed {game_id, reason}` |
+| `game.abort` | 패드에 `ABORT`를 보내고 결과를 버린다 | 없음 |
 | (검사 중 참가자의 짧은 말) | `trial.*` 메시지가 온 뒤 2분 동안 마이크를 듣고, 소리 크기로 말 덩어리를 잘라(앞 0.3초 포함, 0.7초 조용하면 끝, 최대 8초) 백그라운드로 올린다. 이중과제 걸기를 녹음하는 동안은 멈춘다(마이크는 한 프로세스만 열 수 있다). `LISTEN=0`이면 끄다 | `POST /api/speech`(서버가 받아 적어 `speech.heard`로 처리, Temi 목소리는 서버가 걸러냄) |
 
 - 연결: 25초마다 `ping`, 끊기면 1·2·4·5초 간격으로 다시 붙는다. 끊긴 동안 만든 `trial.completed`는 다시 붙으면 보낸다.
@@ -72,7 +73,7 @@ cp .env.example .env    # PI_TOKEN, SERVER, 선 위치를 맞춘다
 ## 시험
 
 ```bash
-uv run --no-project --with pytest --with websockets --with numpy --with opencv-python-headless python -m pytest -q   # 카메라·모델 없이 측정·흐름 로직만
+uv run --no-project --with pytest --with websockets --with numpy --with opencv-python-headless --with pyserial python -m pytest -q   # 카메라·모델 없이 측정·흐름 로직만
 ```
 
 로컬 서버로 통합 시험할 때(운영 서버를 건드리지 않음):
@@ -84,6 +85,6 @@ uv run --no-project --with pytest --with websockets --with numpy --with opencv-p
 
 ## 아직 없는 것
 
-- Arduino RFID(`rfid.scanned`)와 버튼 패드 게임(`game.start` → `game.completed`)
+- Arduino RFID(`rfid.scanned`)
 - 주저앉음 감지(`safety.alert`)
 - 부팅 때 자동 실행(systemd)

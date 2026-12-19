@@ -42,10 +42,17 @@ class CourseSource(Protocol):
     def locate(self) -> Course | None: ...
 
 
+class GamePad(Protocol):
+    def begin(self, game_id: int, level: int) -> None: ...
+    def abort(self) -> None: ...
+
+
 class TrialController:
     def __init__(self, config: Config, send: Send, pose: Pose, recorder: Recorder, listener: Listener,
-                 courses: CourseSource | None = None, clock: Callable[[], float] = time.monotonic) -> None:
+                 courses: CourseSource | None = None, pad: GamePad | None = None,
+                 clock: Callable[[], float] = time.monotonic) -> None:
         self._courses = courses
+        self._pad = pad
         self._course_ready = True
         self._course_tried = 0.0
         self._config = config
@@ -79,8 +86,11 @@ class TrialController:
                 self._go(int(payload["trial_id"]))
             case "trial.abort":
                 self._abort(int(payload["trial_id"]), str(payload.get("reason", "")))
-            case "game.start" | "game.abort":
-                log.warning("%s ignored: the button pad game is not connected yet", message.get("type"))
+            case "game.start":
+                self._start_game(int(payload["game_id"]), int(payload.get("level", 1)))
+            case "game.abort":
+                if self._pad is not None:
+                    self._pad.abort()
             case other:
                 log.info("ignored %s", other)
 
@@ -132,6 +142,15 @@ class TrialController:
         self._cancel_timer()
         self._timer = self._spawn(self._expire_after(trial_id, trial.timeout_s + 0.5, before_go=False))
         log.info("trial %s: go", trial_id)
+
+    def _start_game(self, game_id: int, level: int) -> None:
+        if self._pad is None:
+            log.warning("game %s: no button pad on this Pi", game_id)
+            self._spawn(self._send("game.failed", {"game_id": game_id, "reason": "no button pad on this Pi"}))
+            return
+        if self._trial is not None:
+            self._discard()
+        self._pad.begin(game_id, level)
 
     def _retry_course(self) -> None:
         now = self._clock()

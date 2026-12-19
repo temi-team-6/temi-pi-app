@@ -11,7 +11,7 @@ KEYS = (
     "SERVER", "PI_TOKEN", "CAMERA_INDEX", "CAMERA_ROTATE", "VIDEO_SOURCE", "MODEL_PATH", "IMAGE_SIZE", "DETECTION_CONF",
     "MAX_PROCESS_FPS", "START_LINE", "END_LINE", "COURSE_M", "MIN_PERSON_HEIGHT", "ANKLE_CONF",
     "MIC_DEVICE", "LISTEN", "PREVIEW_PORT", "LINE_DETECT", "TAPE_HSV_LOW", "TAPE_HSV_HIGH",
-    "FLOOR_TOP",
+    "FLOOR_TOP", "ARDUINO_PORT",
 )
 HSV = tuple[int, int, int]
 
@@ -66,6 +66,7 @@ class Config:
     tape_hsv_low: HSV
     tape_hsv_high: HSV
     floor_top: float
+    arduino_port: str
 
     @property
     def course(self) -> Course:
@@ -130,4 +131,5 @@ def load_config(env_path: Path | None = None) -> Config:
         tape_hsv_low=parse_hsv(get("TAPE_HSV_LOW", "80,70,60")),
         tape_hsv_high=parse_hsv(get("TAPE_HSV_HIGH", "110,255,255")),
         floor_top=floor_top,
+        arduino_port=get("ARDUINO_PORT", ""),
     )

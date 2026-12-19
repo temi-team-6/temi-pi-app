@@ -5,3 +5,4 @@ lap>=0.5.12
 websockets>=14
 opencv-python
 numpy
+pyserial>=3.5

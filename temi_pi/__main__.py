@@ -5,6 +5,7 @@ import asyncio
 import logging
 import signal
 import time
+from typing import Any
 
 from .config import ROOT, load_config
 
@@ -48,6 +49,7 @@ def check() -> None:
 
 
 async def run() -> None:
+    from .arduino import ArduinoPad, find_port
     from .lines import CourseTracker
     from .link import DeviceLink
     from .listen import UtteranceListener
@@ -62,6 +64,7 @@ async def run() -> None:
     listener = UtteranceListener(config.http_url, config.pi_token, config.mic_device, enabled=config.listen)
     preview: PreviewServer | None = None
     tracker: CourseTracker | None = None
+    pad: ArduinoPad | None = None
     try:
         estimator = PoseEstimator(config)
         recorder = TrialRecorder(config.http_url, config.pi_token, config.mic_device)
@@ -72,7 +75,12 @@ async def run() -> None:
             tracker = CourseTracker(lambda: camera.latest()[2], config.tape_hsv_low, config.tape_hsv_high,
                                     config.floor_top, estimator.use_course)
             tracker.start(paused=lambda: pose.running)
-        controller = TrialController(config, link.send, pose, recorder, listener, tracker)
+        def report(type_: str, payload: dict[str, Any]) -> None:
+            asyncio.run_coroutine_threadsafe(link.send(type_, payload), loop)
+
+        pad = ArduinoPad(find_port(config.arduino_port), report)
+        pad.start()
+        controller = TrialController(config, link.send, pose, recorder, listener, tracker, pad)
         listener.start()
         if config.preview_port:
             def render(raw: bool) -> bytes | None:
@@ -92,6 +100,8 @@ async def run() -> None:
             preview.close()
         if tracker is not None:
             tracker.close()
+        if pad is not None:
+            pad.close()
         listener.close()
         camera.close()
 
