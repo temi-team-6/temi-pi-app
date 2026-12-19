@@ -36,7 +36,6 @@ REFRESH_S = 0.2
 KEEP_S = 60.0
 STABLE_WINDOW_S = 2.0
 STABLE_FINDS = 3
-AGREE_DEG = 3.0
 AGREE_PX = 6.0
 THIN_DARKER = 15
 THIN_MIN_SATURATION = 6
@@ -157,11 +156,12 @@ def _same_line(strip: Strip, piece: Strip) -> bool:
 
 
 class CourseTracker:
-    """Keeps the course found on the tape. While no trial runs it looks five times a second; a find counts only
-    when at least STABLE_FINDS finds of the last STABLE_WINDOW_S seconds agree with the newest find on both
-    lines (angle and distance from the frame centre), and the one closest to the others (the medoid) is used,
-    so a single odd find or the frames of a robot still turning do not move the lines. A trial uses the last agreed course when
-    a person covers the tape, unless the recent finds point somewhere else (the view has changed).
+    """Keeps the course found on the tape. While no trial runs it looks five times a second. A course counts
+    once STABLE_FINDS finds of the last STABLE_WINDOW_S seconds agree with the newest find (each detected line
+    end lies within AGREE_PX of the other find's line, so a short far line whose slope wobbles still agrees),
+    and the find closest to the others (the medoid) is used. One odd find (a foot on the tape, a glint) keeps
+    the agreed course; it is dropped only when the newest finds agree with each other somewhere else (the
+    view has changed), or after KEEP_S without an agreed find.
     """
 
     def __init__(self, latest_frame: Callable[[], np.ndarray | None], low: HSV, high: HSV, floor_top: float,
@@ -172,8 +172,8 @@ class CourseTracker:
         self._floor_top = floor_top
         self._apply = apply
         self._clock = clock
-        self._finds: list[tuple[float, Course, tuple[float, ...]]] = []
-        self._found: tuple[Course, tuple[float, ...], float] | None = None
+        self._finds: list[tuple[float, Course, Ends]] = []
+        self._found: tuple[Course, Ends, float] | None = None
         self._stop = threading.Event()
 
     def detect(self) -> Course | None:
@@ -185,24 +185,25 @@ class CourseTracker:
         height, width = frame.shape[:2]
         course = find_course(frame, self._low, self._high, self._floor_top)
         if course is not None:
-            self._finds.append((now, course, _shape(course, width, height)))
+            self._finds.append((now, course, course.pixels(width, height)))
         if not self._finds:
             return None
         anchor = self._finds[-1][2]
         best = [f for f in self._finds if _agree(anchor, f[2])]
         if len(best) < STABLE_FINDS:
             return None
-        _, chosen, shape = min(best, key=lambda f: sum(_distance(f[2], g[2]) for g in best))
-        if self._found is None or not _agree(self._found[1], shape):
-            log.info("tape lines: start %s, end %s px", *chosen.pixels(width, height))
-        self._found = (chosen, shape, now)
+        chosen, ends = min(((f[1], f[2]) for f in best), key=lambda c: sum(_distance(c[1], g[2]) for g in best))
+        if self._found is None or not _agree(self._found[1], ends):
+            log.info("tape lines: start %s, end %s px", *ends)
+        self._found = (chosen, ends, now)
         self._apply(chosen)
         return chosen
 
     def recent(self) -> Course | None:
         if self._found is None or self._clock() - self._found[2] > KEEP_S:
             return None
-        if any(not _agree(self._found[1], f[2]) for f in self._finds):
+        newest = [f[2] for f in self._finds[-2:]]
+        if len(newest) == 2 and _agree(newest[0], newest[1]) and not _agree(self._found[1], newest[1]):
             return None
         return self._found[0]
 
@@ -224,20 +225,24 @@ class CourseTracker:
                     log.exception("tape line detection failed")
 
 
-def _shape(course: Course, width: int, height: int) -> tuple[float, ...]:
-    """Angle (degrees) and signed distance from the frame centre (px) of the start and the end line."""
-    values: list[float] = []
-    for (x1, y1), (x2, y2) in course.pixels(width, height):
-        angle = math.atan2(y2 - y1, x2 - x1)
-        cx, cy = width / 2, height / 2
-        offset = ((x2 - x1) * (cy - y1) - (y2 - y1) * (cx - x1)) / max(math.hypot(x2 - x1, y2 - y1), 1e-9)
-        values += [math.degrees(angle), offset]
-    return tuple(values)
+Ends = tuple[tuple[tuple[int, int], ...], ...]
 
 
-def _agree(a: tuple[float, ...], b: tuple[float, ...]) -> bool:
-    return all(abs(a[i] - b[i]) <= AGREE_DEG and abs(a[i + 1] - b[i + 1]) <= AGREE_PX for i in (0, 2))
+def _off_line(point: tuple[int, int], line: tuple[tuple[int, int], ...]) -> float:
+    (x1, y1), (x2, y2) = line
+    length = max(math.hypot(x2 - x1, y2 - y1), 1e-9)
+    return abs((x2 - x1) * (point[1] - y1) - (y2 - y1) * (point[0] - x1)) / length
 
 
-def _distance(a: tuple[float, ...], b: tuple[float, ...]) -> float:
-    return sum(abs(a[i] - b[i]) / AGREE_DEG + abs(a[i + 1] - b[i + 1]) / AGREE_PX for i in (0, 2))
+def _gaps(a: Ends, b: Ends) -> list[float]:
+    """How far each detected line end of one find lies from the same line of the other, both ways."""
+    return [_off_line(p, line_b) for line_a, line_b in zip(a, b, strict=True) for p in line_a] + \
+        [_off_line(p, line_a) for line_a, line_b in zip(a, b, strict=True) for p in line_b]
+
+
+def _agree(a: Ends, b: Ends) -> bool:
+    return max(_gaps(a, b)) <= AGREE_PX
+
+
+def _distance(a: Ends, b: Ends) -> float:
+    return sum(_gaps(a, b))

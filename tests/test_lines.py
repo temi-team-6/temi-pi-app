@@ -156,20 +156,29 @@ def test_lines_count_only_after_three_agreeing_finds() -> None:
     assert t.applied == [found]
 
 
-def test_one_odd_find_waits_instead_of_moving_the_lines() -> None:
+def test_one_odd_find_keeps_the_agreed_lines() -> None:
     t = Tracked()
     first = t.look(times=3)
 
-    assert t.look(shifted()) is None
+    assert t.look(shifted()) == first
     assert t.look(both_lines()) == first
+
+
+def test_a_far_line_whose_slope_wobbles_still_agrees() -> None:
+    t = Tracked()
+    first = t.look(times=3)
+    wobble = tape(tape(floor(), NEAR, 8), ((90, 227), (162, 219)), 5)
+
+    assert t.look(wobble, times=3) == first
 
 
 def test_after_the_view_turns_the_old_lines_are_not_used() -> None:
     t = Tracked()
     t.look(times=3)
 
-    assert t.look(shifted(), times=2) is None
-    moved = t.look()
+    t.look(shifted())
+    assert t.look(shifted()) is None
+    moved = t.look(shifted())
     assert moved is not None and close_to(moved.start, MOVED_NEAR)
 
 
