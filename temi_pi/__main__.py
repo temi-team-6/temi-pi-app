@@ -68,7 +68,8 @@ async def run() -> None:
     pad: ArduinoPad | None = None
     try:
         estimator = PoseEstimator(config)
-        recorder = TrialRecorder(config.http_url, config.pi_token, config.mic_device)
+        recorder = TrialRecorder(config.http_url, config.pi_token, config.mic_device,
+                                 keep_dir=ROOT / "recordings" if config.debug_video else None)
         link = DeviceLink(config.ws_url, lambda message: controller.handle(message))
         trace = TrialTrace(ROOT / "recordings") if config.debug_video else None
         pose = PoseLoop(camera, estimator, config.max_process_fps,

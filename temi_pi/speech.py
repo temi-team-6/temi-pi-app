@@ -6,6 +6,7 @@ runs in a background thread. The server transcribes and scores the recording.
 
 from __future__ import annotations
 
+import io
 import logging
 import os
 import shutil
@@ -17,7 +18,10 @@ import time
 import urllib.error
 import urllib.request
 import wave
+from pathlib import Path
 from typing import Any
+
+import numpy as np
 
 log = logging.getLogger("speech")
 
@@ -25,6 +29,8 @@ RATE = 16000
 MAX_SECONDS = 40
 TAIL_SECONDS = 1.0
 DUAL_TASK = frozenset({"animals", "countdown"})
+MIC_CHANNELS = 6  # ReSpeaker 6채널 펌웨어: 0번은 칩이 가공한 소리(방향·소음·음량), 1~4번은 마이크 원본, 5번은 재생 소리
+KEEP_RECORDINGS = 10
 USER_AGENT = "temi-pi-app/0.1"
 
 
@@ -62,7 +68,9 @@ def find_mic(configured: str = "") -> str:
 
 
 class TrialRecorder:
-    def __init__(self, server: str, token: str, device: str = "") -> None:
+    def __init__(self, server: str, token: str, device: str = "", keep_dir: Path | None = None) -> None:
+        """keep_dir가 있으면(DEBUG_VIDEO) 모든 채널을 녹음해 그 폴더에 남기고, 서버에는 0번 채널만 올린다."""
+        self.keep_dir = keep_dir
         self.server = server.rstrip("/")
         self.token = token
         self.device = find_mic(device)
@@ -85,7 +93,8 @@ class TrialRecorder:
             return
         fd, self._path = tempfile.mkstemp(prefix=f"trial{trial_id}_", suffix=".wav")
         os.close(fd)
-        cmd = ["arecord", "-q", "-D", self.device, "-f", "S16_LE", "-r", str(RATE), "-c", "1",
+        channels = MIC_CHANNELS if self.keep_dir is not None else 1
+        cmd = ["arecord", "-q", "-D", self.device, "-f", "S16_LE", "-r", str(RATE), "-c", str(channels),
                "-d", str(MAX_SECONDS), self._path]
         try:
             self._proc = subprocess.Popen(["nice", "-n", "19", *cmd], stdout=subprocess.DEVNULL,
@@ -122,12 +131,37 @@ class TrialRecorder:
                 stderr = proc.stderr.read().decode(errors="ignore")[:200] if proc.stderr else ""
                 log.warning("trial %s: empty recording (%s)", trial_id, stderr)
                 return
+            if self.keep_dir is not None:
+                self._keep(audio, trial_id)
+                audio = first_channel(audio)
             upload(self.server, self.token, f"/api/trials/{trial_id}/speech", audio)
         except Exception:
             log.exception("trial %s: recording upload failed", trial_id)
         finally:
             if os.path.exists(path):
                 os.remove(path)
+
+
+    def _keep(self, audio: bytes, trial_id: int) -> None:
+        assert self.keep_dir is not None
+        self.keep_dir.mkdir(parents=True, exist_ok=True)
+        (self.keep_dir / f"{time.strftime('%Y%m%d-%H%M%S')}_trial{trial_id}_mic{MIC_CHANNELS}ch.wav").write_bytes(audio)
+        for old in sorted(self.keep_dir.glob("*_mic*ch.wav"))[:-KEEP_RECORDINGS]:
+            old.unlink(missing_ok=True)
+
+
+def first_channel(audio: bytes) -> bytes:
+    """여러 채널 wav에서 0번 채널만 남긴 1채널 wav."""
+    with wave.open(io.BytesIO(audio)) as source:
+        channels, width, rate = source.getnchannels(), source.getsampwidth(), source.getframerate()
+        samples = np.frombuffer(source.readframes(source.getnframes()), dtype="<i2").reshape(-1, channels)
+    out = io.BytesIO()
+    with wave.open(out, "wb") as mono:
+        mono.setnchannels(1)
+        mono.setsampwidth(width)
+        mono.setframerate(rate)
+        mono.writeframes(samples[:, 0].tobytes())
+    return out.getvalue()
 
 
 def mic_test(device: str, seconds: int) -> None:
