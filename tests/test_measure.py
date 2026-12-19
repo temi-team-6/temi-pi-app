@@ -91,6 +91,20 @@ def test_standing_still_inside_the_course_is_a_stop() -> None:
     assert result["speed_mps"] is not None
 
 
+def test_the_walker_is_not_lost_to_a_still_detection_at_the_same_progress_elsewhere_in_the_frame() -> None:
+    trial = new_trial()
+    edge = person(0.6, height=290, left=0)  # 화면 왼쪽 끝에 계속 잡히는, 움직이지 않는 검출
+    trial.feed(frame(0.0, person(-0.1, left=300), edge))
+    trial.go(0.0)
+    t, progress = 0.0, -0.1
+    while not trial.done and t < 10:
+        t += 0.1
+        progress += 1.2 / COURSE_M * 0.1
+        trial.feed(frame(t, person(progress, height=250, left=300 - 40 * t), edge))
+
+    assert trial.result()["speed_mps"] == pytest.approx(1.2, rel=0.02)
+
+
 def test_someone_crossing_the_walkers_path_is_reported() -> None:
     trial = new_trial()
     trial.feed(frame(0.0, person(-0.05)))

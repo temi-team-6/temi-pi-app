@@ -18,6 +18,7 @@ STOP_WINDOW_S = 1.0
 STOP_SPEED_MPS = 0.15
 STOP_CONFIRM_S = 0.5
 MAX_STEP = 0.35
+MAX_SIDESTEP = 1.0  # 한 프레임에 옆으로 움직일 수 있는 거리(직전 상자 높이의 배수)
 OVERLAP_PX = 20.0
 NEAR_DEPTH = 0.3
 
@@ -60,6 +61,7 @@ class TrialMeasurement:
         self._prev: tuple[float, float] | None = None
         self._window: deque[tuple[float, float]] = deque()
         self._low_since: float | None = None
+        self._last_person: Person | None = None
 
     def go(self, t: float) -> None:
         self.went_at = t
@@ -76,16 +78,26 @@ class TrialMeasurement:
         """
         if self._prev is not None:
             last = self._prev[1]
-            near = [p for p in obs.persons if abs(p.progress - last) <= MAX_STEP]
-            return min(near, key=lambda p: abs(p.progress - last), default=None)
+            near = [p for p in obs.persons if abs(p.progress - last) <= MAX_STEP and self._beside_last(p)]
+            return min(near, key=lambda p: abs(p.progress - last) + self._sidestep(p), default=None)
         waiting = [p for p in obs.persons if p.progress < 0]
         return max(waiting, key=lambda p: p.progress, default=None)
+
+    def _sidestep(self, person: Person) -> float:
+        """직전에 따라간 사람의 상자 가운데에서 옆으로 벗어난 거리(직전 상자 높이 단위)."""
+        last = self._last_person
+        if last is None or last.height <= 0:
+            return 0.0
+        return abs((person.left + person.right) - (last.left + last.right)) / 2 / last.height
+
+    def _beside_last(self, person: Person) -> bool:
+        return self._sidestep(person) <= MAX_SIDESTEP
 
     def feed(self, obs: Observation) -> None:
         if self.done:
             return
         if self._prev is not None and obs.t - self._prev[0] > GAP_RESET_S and self.went_at is None:
-            self._prev = None
+            self._prev, self._last_person = None, None
         main = self.walker(obs)
 
         if self.went_at is None or obs.t < self.went_at:
@@ -93,7 +105,8 @@ class TrialMeasurement:
                 self.ready = True
             if self.ready and main is not None and main.progress > EARLY_START_MARGIN:
                 self.early_start = True
-            self._prev = (obs.t, main.progress) if main is not None else self._prev
+            if main is not None:
+                self._prev, self._last_person = (obs.t, main.progress), main
             return
 
         self.frames += 1
@@ -116,7 +129,7 @@ class TrialMeasurement:
                 self.done = True
         if self.start_t is not None and not self.done:
             self._check_stop(obs.t, main.progress)
-        self._prev = (obs.t, main.progress)
+        self._prev, self._last_person = (obs.t, main.progress), main
         self.expire(obs.t)
 
     def _check_stop(self, t: float, progress: float) -> None:
