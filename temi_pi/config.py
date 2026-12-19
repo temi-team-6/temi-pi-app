@@ -94,7 +94,7 @@ def load_config(env_path: Path | None = None) -> Config:
     def get(key: str, default: str) -> str:
         return values.get(key, default)
 
-    model_path = Path(get("MODEL_PATH", "models/yolo11n-pose_256x320int8_ncnn_model"))
+    model_path = Path(get("MODEL_PATH", "models/yolo11s-pose_256x320fp16_ncnn_model"))
     if not model_path.is_absolute():
         model_path = ROOT / model_path
     start_line = parse_line(get("START_LINE", "0.20,0.95,0.80,0.95"))
