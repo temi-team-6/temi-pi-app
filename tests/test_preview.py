@@ -44,8 +44,9 @@ def test_raw_snapshot_asks_for_the_frame_without_drawing() -> None:
     preview = PreviewServer(0, "secret", lambda raw: asked.append(raw) or JPEG)
     preview.start()
     try:
-        get(preview, "/frame.jpg?token=secret&raw=1").close()
-        get(preview, "/frame.jpg?token=secret").close()
+        for path in ("/frame.jpg?token=secret&raw=1", "/frame.jpg?token=secret"):
+            with get(preview, path) as response:
+                response.read()
     finally:
         preview.close()
 

@@ -11,6 +11,7 @@ FLOOR_TOP = 0.35
 NEAR = ((240, 440), (442, 383))
 FAR = ((70, 226), (182, 220))
 TAPE = tuple(int(v) for v in cv2.cvtColor(np.uint8([[[87, 127, 150]]]), cv2.COLOR_HSV2BGR)[0, 0])
+FAINT = tuple(int(v) for v in cv2.cvtColor(np.uint8([[[98, 20, 150]]]), cv2.COLOR_HSV2BGR)[0, 0])
 
 
 def floor() -> np.ndarray:
@@ -69,6 +70,43 @@ def test_door_frames_specks_and_tape_on_the_wall_are_not_lines() -> None:
     strips = find_strips(image, LOW, HIGH, FLOOR_TOP)
 
     assert len(strips) == 2
+
+
+def faint_far_line() -> np.ndarray:
+    image = tape(floor(), NEAR, 8)
+    cv2.line(image, FAR[0], FAR[1], FAINT, 1)
+    return image
+
+
+def on_line(found: tuple[tuple[float, float], tuple[float, float]], point: tuple[int, int]) -> float:
+    (x1, y1), (x2, y2) = pixels(found)
+    dx, dy = x2 - x1, y2 - y1
+    return abs(dx * (point[1] - y1) - dy * (point[0] - x1)) / (dx * dx + dy * dy) ** 0.5
+
+
+def test_a_faint_one_pixel_end_line_far_away_is_found() -> None:
+    course = find_course(faint_far_line(), LOW, HIGH, FLOOR_TOP)
+
+    assert course is not None
+    assert close_to(course.start, NEAR)
+    assert close_to(course.end, FAR, tolerance=6.0)
+
+
+def test_a_partly_covered_faint_end_line_is_still_the_same_line() -> None:
+    image = faint_far_line()
+    cv2.rectangle(image, (60, 200), (115, 240), (40, 40, 40), -1)
+
+    course = find_course(image, LOW, HIGH, FLOOR_TOP)
+
+    assert course is not None
+    assert max(on_line(course.end, p) for p in FAR) <= 2.0
+
+
+def test_grey_tile_seams_are_not_an_end_line() -> None:
+    image = tape(floor(), NEAR, 8)
+    cv2.line(image, FAR[0], FAR[1], (120, 120, 120), 1)
+
+    assert find_course(image, LOW, HIGH, FLOOR_TOP) is None
 
 
 def test_one_tape_is_not_a_course() -> None:

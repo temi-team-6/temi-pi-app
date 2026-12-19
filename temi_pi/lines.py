@@ -2,8 +2,10 @@
 
 The camera rides on Temi, and Temi never stops at exactly the same heading, so lines fixed in pixels
 drift off the floor marks. Tape pixels are picked by HSV colour, joined into long, roughly horizontal
-strips (pieces of one tape split by a foot are merged back), and the two longest strips become the
-course: the one lower in the frame, closer to the camera, is the start line.
+strips (pieces of one tape split by a foot are merged back). The lowest strip, closest to the camera,
+is the start line. The end line is a strip above it; far away the tape shrinks to a 1-2 px line whose
+colour is mostly washed out, so when no strip is there it is searched as a thin line that is darker
+than the floor and teal-tinted (grey tile seams have no hue), joined across gaps by a Hough transform.
 """
 
 from __future__ import annotations
@@ -32,6 +34,13 @@ MERGE_DISTANCE_PX = 10.0
 SHORT_PIECE_PX = 15.0
 REFRESH_S = 1.0
 KEEP_S = 60.0
+THIN_DARKER = 15
+THIN_MIN_SATURATION = 6
+THIN_KERNEL = 7
+THIN_GAP_PX = 8
+THIN_VOTES = 15
+THIN_ABOVE_START_PX = 10
+COLLINEAR_PX = 4.0
 
 
 class Strip:
@@ -85,12 +94,41 @@ def find_strips(frame: np.ndarray, low: HSV, high: HSV, floor_top: float) -> lis
 
 
 def find_course(frame: np.ndarray, low: HSV, high: HSV, floor_top: float) -> Course | None:
-    strips = sorted(find_strips(frame, low, high, floor_top), key=lambda s: s.length, reverse=True)[:2]
-    if len(strips) < 2:
+    strips = find_strips(frame, low, high, floor_top)
+    if not strips:
         return None
-    near, far = sorted(strips, key=lambda s: s.center[1], reverse=True)
+    start = max(strips, key=lambda s: s.center[1])
+    above = [s for s in strips if s is not start and s.center[1] < start.center[1]]
+    top = min(start.ends[0][1], start.ends[1][1])
+    end = max(above, key=lambda s: s.length) if above else find_thin_line(frame, low, high, floor_top, top)
+    if end is None:
+        return None
     height, width = frame.shape[:2]
-    return Course(start=near.line(width, height), end=far.line(width, height))
+    return Course(start=start.line(width, height), end=end.line(width, height))
+
+
+def find_thin_line(frame: np.ndarray, low: HSV, high: HSV, floor_top: float, below_y: float) -> Strip | None:
+    height, width = frame.shape[:2]
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    darker = cv2.morphologyEx(gray, cv2.MORPH_BLACKHAT,
+                              cv2.getStructuringElement(cv2.MORPH_RECT, (THIN_KERNEL, THIN_KERNEL)))
+    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+    hue, saturation = hsv[..., 0], hsv[..., 1]
+    mask = ((darker >= THIN_DARKER) & (hue >= low[0]) & (hue <= high[0])
+            & (saturation >= THIN_MIN_SATURATION)).astype(np.uint8) * 255
+    mask[: int(height * floor_top)] = 0
+    mask[max(0, int(below_y) - THIN_ABOVE_START_PX):] = 0
+    found = cv2.HoughLinesP(mask, 1, np.pi / 360, threshold=THIN_VOTES, minLineLength=int(MIN_LENGTH * width),
+                            maxLineGap=THIN_GAP_PX)
+    if found is None:
+        return None
+    segments = [Strip(np.array([[x1, y1], [x2, y2]], dtype=float)) for x1, y1, x2, y2 in found.reshape(-1, 4)]
+    segments = [s for s in segments if abs(s.tilt) <= MAX_TILT_DEG]
+    if not segments:
+        return None
+    best = max(segments, key=lambda s: s.length)
+    ends = [p for s in segments if all(best.distance(p) <= COLLINEAR_PX for p in s.ends) for p in s.ends]
+    return Strip(np.array(ends))
 
 
 def _merge(pieces: list[Strip]) -> list[Strip]:
