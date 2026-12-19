@@ -30,6 +30,9 @@ MAX_SECONDS = 40
 TAIL_SECONDS = 1.0
 DUAL_TASK = frozenset({"animals", "countdown"})
 MIC_CHANNELS = 6  # ReSpeaker 6채널 펌웨어: 0번은 칩이 가공한 소리(방향·소음·음량), 1~4번은 마이크 원본, 5번은 재생 소리
+# 칩이 가공한 0번 채널은 마이크를 등지고 몇 m 떨어져 말하는 목소리를 깎아, 키워도 받아 적히지 않았다(검사 160: 0개).
+# 원본 1~4번 평균을 이 크기로 맞추면 5개 모두 받아 적혔다. 받아 적기 모델이 작은 소리를 무음으로 버리기 때문이다.
+VOICE_RMS_DB = -20.0
 KEEP_RECORDINGS = 10
 USER_AGENT = "temi-pi-app/0.1"
 
@@ -69,11 +72,12 @@ def find_mic(configured: str = "") -> str:
 
 class TrialRecorder:
     def __init__(self, server: str, token: str, device: str = "", keep_dir: Path | None = None) -> None:
-        """keep_dir가 있으면(DEBUG_VIDEO) 모든 채널을 녹음해 그 폴더에 남기고, 서버에는 0번 채널만 올린다."""
+        """keep_dir가 있으면(DEBUG_VIDEO) 녹음 원본을 그 폴더에 남긴다."""
         self.keep_dir = keep_dir
         self.server = server.rstrip("/")
         self.token = token
         self.device = find_mic(device)
+        self.channels = MIC_CHANNELS if not device and self.device.startswith("plughw:") else 1
         self.enabled = shutil.which("arecord") is not None
         if not self.enabled:
             log.warning("arecord not found, dual-task speech will not be recorded (apt install alsa-utils)")
@@ -93,8 +97,7 @@ class TrialRecorder:
             return
         fd, self._path = tempfile.mkstemp(prefix=f"trial{trial_id}_", suffix=".wav")
         os.close(fd)
-        channels = MIC_CHANNELS if self.keep_dir is not None else 1
-        cmd = ["arecord", "-q", "-D", self.device, "-f", "S16_LE", "-r", str(RATE), "-c", str(channels),
+        cmd = ["arecord", "-q", "-D", self.device, "-f", "S16_LE", "-r", str(RATE), "-c", str(self.channels),
                "-d", str(MAX_SECONDS), self._path]
         try:
             self._proc = subprocess.Popen(["nice", "-n", "19", *cmd], stdout=subprocess.DEVNULL,
@@ -133,8 +136,7 @@ class TrialRecorder:
                 return
             if self.keep_dir is not None:
                 self._keep(audio, trial_id)
-                audio = first_channel(audio)
-            upload(self.server, self.token, f"/api/trials/{trial_id}/speech", audio)
+            upload(self.server, self.token, f"/api/trials/{trial_id}/speech", voice_track(audio))
         except Exception:
             log.exception("trial %s: recording upload failed", trial_id)
         finally:
@@ -145,22 +147,27 @@ class TrialRecorder:
     def _keep(self, audio: bytes, trial_id: int) -> None:
         assert self.keep_dir is not None
         self.keep_dir.mkdir(parents=True, exist_ok=True)
-        (self.keep_dir / f"{time.strftime('%Y%m%d-%H%M%S')}_trial{trial_id}_mic{MIC_CHANNELS}ch.wav").write_bytes(audio)
+        (self.keep_dir / f"{time.strftime('%Y%m%d-%H%M%S')}_trial{trial_id}_mic{self.channels}ch.wav").write_bytes(audio)
         for old in sorted(self.keep_dir.glob("*_mic*ch.wav"))[:-KEEP_RECORDINGS]:
             old.unlink(missing_ok=True)
 
 
-def first_channel(audio: bytes) -> bytes:
-    """여러 채널 wav에서 0번 채널만 남긴 1채널 wav."""
+def voice_track(audio: bytes) -> bytes:
+    """받아 적기에 올릴 1채널 wav. ReSpeaker 6채널이면 원본 마이크 1~4번 평균, 아니면 그 채널.
+    평균 크기를 VOICE_RMS_DB로 맞춘다(넘치는 곳은 자른다: 마이크 옆 Temi 소리뿐이다)."""
     with wave.open(io.BytesIO(audio)) as source:
-        channels, width, rate = source.getnchannels(), source.getsampwidth(), source.getframerate()
+        channels, rate = source.getnchannels(), source.getframerate()
         samples = np.frombuffer(source.readframes(source.getnframes()), dtype="<i2").reshape(-1, channels)
+    voice = samples[:, 1:5].mean(axis=1) if channels == MIC_CHANNELS else samples[:, 0].astype(np.float64)
+    rms = float(np.sqrt(np.mean(voice**2))) if len(voice) else 0.0
+    if rms > 0:
+        voice = voice * (10 ** (VOICE_RMS_DB / 20) * 32768 / rms)
     out = io.BytesIO()
     with wave.open(out, "wb") as mono:
         mono.setnchannels(1)
-        mono.setsampwidth(width)
+        mono.setsampwidth(2)
         mono.setframerate(rate)
-        mono.writeframes(samples[:, 0].tobytes())
+        mono.writeframes(np.clip(voice, -32768, 32767).astype("<i2").tobytes())
     return out.getvalue()
 
 
