@@ -146,12 +146,28 @@ def draw_course(frame: np.ndarray, course: Course, ankles: list[tuple[int, int]]
     image = frame.copy()
     height, width = image.shape[:2]
     for (a, b), color in zip(course.pixels(width, height), ((0, 200, 0), (0, 0, 255))):
-        cv2.line(image, a, b, color, 2)
+        ends = across_frame(a, b, width, height)
+        if ends is not None:
+            cv2.line(image, ends[0], ends[1], color, 1)
+        cv2.line(image, a, b, color, 3)
     for point in ankles:
         cv2.circle(image, point, 5, (0, 255, 255), -1)
     if warning:
         cv2.putText(image, warning, (10, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
     return image
+
+
+def across_frame(a: tuple[int, int], b: tuple[int, int], width: int,
+                 height: int) -> tuple[tuple[int, int], tuple[int, int]] | None:
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    length = (dx * dx + dy * dy) ** 0.5
+    if length == 0:
+        return None
+    reach = (width + height) * 2 / length
+    far_a = (round(a[0] - dx * reach), round(a[1] - dy * reach))
+    far_b = (round(b[0] + dx * reach), round(b[1] + dy * reach))
+    inside, p, q = cv2.clipLine((0, 0, width, height), far_a, far_b)
+    return (p, q) if inside else None
 
 
 def preview_jpeg(camera: Camera, estimator: PoseEstimator, *, raw: bool = False,
