@@ -5,7 +5,9 @@ import logging
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import cv2
 import numpy as np
@@ -14,6 +16,9 @@ from .config import Config
 from .course import Course
 from .keypoints import ANKLES, gait_confidence, reference_progress
 from .measure import Observation, Person
+
+if TYPE_CHECKING:
+    from .trace import TrialTrace
 
 log = logging.getLogger("pose")
 
@@ -115,6 +120,18 @@ class Camera:
                 self._frame, self._t, self._seq = frame, t, self._seq + 1
 
 
+@dataclass(frozen=True)
+class Detection:
+    """One person the model found in a frame, also the ones too small to count (kept=False, no progress)."""
+
+    box: tuple[float, float, float, float]
+    kept: bool
+    progress: float | None
+    source: str | None
+    score: float
+    ankles: tuple[tuple[int, int], ...]
+
+
 class PoseEstimator:
     def __init__(self, config: Config) -> None:
         from ultralytics import YOLO
@@ -124,6 +141,7 @@ class PoseEstimator:
         self._model = YOLO(str(config.model_path), task="pose")
         self._model.predict(np.zeros((480, 640, 3), dtype=np.uint8), imgsz=config.image_size, verbose=False)
         self._ankles: tuple[float, list[tuple[int, int]]] = (0.0, [])
+        self.detections: tuple[Detection, ...] = ()
         log.info("model ready: %s imgsz=%s", Path(config.model_path).name, config.image_size)
 
     def observe(self, frame: np.ndarray, t: float) -> Observation:
@@ -135,19 +153,25 @@ class PoseEstimator:
             return self.course.progress(x, y, width, height)
 
         persons: list[Person] = []
+        detections: list[Detection] = []
         if result.boxes is not None and result.keypoints is not None:
             boxes = result.boxes.xyxy.tolist()
+            scores = result.boxes.conf.tolist()
             points = result.keypoints.xy.tolist()
             confs = result.keypoints.conf.tolist() if result.keypoints.conf is not None else None
             self._ankles = (t, ankle_pixels(points))
             for i, (x1, y1, x2, y2) in enumerate(boxes):
+                ankles = tuple((round(points[i][j][0]), round(points[i][j][1])) for j in ANKLES)
                 if (y2 - y1) < self._config.min_person_height * height:
+                    detections.append(Detection((x1, y1, x2, y2), False, None, None, scores[i], ankles))
                     continue
                 conf = confs[i] if confs is not None else [1.0] * 17
                 value, source = reference_progress(points[i], conf, (x1, y1, x2, y2), progress=progress,
                                                    ankle_conf=self._config.ankle_conf)
                 persons.append(Person(progress=value, source=source, conf=gait_confidence(conf), height=y2 - y1,
                                       left=x1, right=x2))
+                detections.append(Detection((x1, y1, x2, y2), True, value, source, scores[i], ankles))
+        self.detections = tuple(detections)
         return Observation(t=t, persons=tuple(persons))
 
     def use_course(self, course: Course) -> None:
@@ -212,7 +236,8 @@ class PoseLoop:
     """Runs inference on the newest camera frame at most max_fps times a second, only while started."""
 
     def __init__(self, camera: Camera, estimator: PoseEstimator, max_fps: float,
-                 on_observation: Callable[[Observation], None]) -> None:
+                 on_observation: Callable[[Observation], None], trace: TrialTrace | None = None) -> None:
+        self._trace = trace
         self._camera = camera
         self._estimator = estimator
         self._interval = 1.0 / max_fps
@@ -225,10 +250,14 @@ class PoseLoop:
     def running(self) -> bool:
         return self._active.is_set()
 
-    def start(self) -> None:
+    def start(self, label: str) -> None:
+        if self._trace is not None:
+            self._trace.open(label)
         self._active.set()
 
     def stop(self) -> None:
+        if self._active.is_set() and self._trace is not None:
+            self._trace.close()
         self._active.clear()
 
     def _loop(self) -> None:
@@ -249,4 +278,6 @@ class PoseLoop:
             except Exception:
                 log.exception("pose inference failed")
                 continue
+            if self._trace is not None:
+                self._trace.write(frame, t, self._estimator.course, self._estimator.detections)
             self._on_observation(observation)

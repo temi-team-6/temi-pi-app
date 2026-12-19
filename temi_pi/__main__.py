@@ -56,6 +56,7 @@ async def run() -> None:
     from .pose import Camera, PoseEstimator, PoseLoop, preview_jpeg
     from .preview import PreviewServer
     from .speech import TrialRecorder
+    from .trace import TrialTrace
     from .trial import TrialController
 
     config = load_config()
@@ -69,8 +70,9 @@ async def run() -> None:
         estimator = PoseEstimator(config)
         recorder = TrialRecorder(config.http_url, config.pi_token, config.mic_device)
         link = DeviceLink(config.ws_url, lambda message: controller.handle(message))
+        trace = TrialTrace(ROOT / "recordings") if config.debug_video else None
         pose = PoseLoop(camera, estimator, config.max_process_fps,
-                        lambda obs: loop.call_soon_threadsafe(controller.observe, obs))
+                        lambda obs: loop.call_soon_threadsafe(controller.observe, obs), trace)
         if config.line_detect:
             tracker = CourseTracker(lambda: camera.latest()[2], config.tape_hsv_low, config.tape_hsv_high,
                                     config.floor_top, estimator.use_course)

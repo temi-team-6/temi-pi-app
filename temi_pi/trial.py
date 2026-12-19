@@ -21,7 +21,7 @@ Send = Callable[[str, dict[str, Any]], Awaitable[None]]
 
 
 class Pose(Protocol):
-    def start(self) -> None: ...
+    def start(self, label: str) -> None: ...
     def stop(self) -> None: ...
 
 
@@ -126,7 +126,7 @@ class TrialController:
         if not self._course_ready:
             log.warning("trial %s: tape lines not found, waiting for them before measuring", trial_id)
         self._recorder.prepare(trial_id, condition)
-        self._pose.start()
+        self._pose.start(f"trial{trial_id}_{condition}")
         self._timer = self._spawn(self._expire_after(trial_id, NO_GO_LIMIT_S, before_go=True))
         log.info("trial %s (%s): waiting for one person before the start line", trial_id, condition)
 

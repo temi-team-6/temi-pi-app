@@ -18,7 +18,7 @@ def config() -> Config:
                   model_path=Path("m"), image_size=[256, 320], detection_conf=0.25, max_process_fps=10,
                   start_line=parse_line("0.2,0.95,0.8,0.95"), end_line=parse_line("0.3,0.6,0.7,0.6"), course_m=4.0,
                   min_person_height=0.25, ankle_conf=0.3, mic_device="", listen=True,
-                  preview_port=None, line_detect=False, tape_hsv_low=(80, 70, 60), tape_hsv_high=(110, 255, 255),
+                  preview_port=None, line_detect=False, debug_video=False, tape_hsv_low=(80, 70, 60), tape_hsv_high=(110, 255, 255),
                   floor_top=0.35, arduino_port="")
 
 
@@ -35,7 +35,7 @@ class FakePose:
         self.running = False
         self.starts = 0
 
-    def start(self) -> None:
+    def start(self, label: str) -> None:
         self.running = True
         self.starts += 1
 
