@@ -171,3 +171,64 @@ def test_lowest_gait_confidence_during_the_walk_is_reported() -> None:
     trial.feed(frame(0.3, person(0.08, conf=0.7)))
 
     assert trial.result()["min_confidence"] == pytest.approx(0.35)
+
+
+def fall_trial(heights: list[float], *, fps: float = 10.0, downs: list[bool | None] | None = None,
+               moving: bool = False) -> TrialMeasurement:
+    """Walks at 1 m/s for 1.5 s with the given box heights, one per frame after that, standing still unless moving."""
+    trial = new_trial()
+    trial.feed(frame(0.0, person(-0.1)))
+    trial.go(0.0)
+    walk(trial, speed_mps=1.0, start=-0.1, t0=0.0, fps=fps, until_t=1.5)
+    at = -0.1 + 1.0 / COURSE_M * 1.5
+    for i, height in enumerate(heights):
+        t = 1.5 + (i + 1) / fps
+        if moving:
+            at += 1.0 / COURSE_M / fps
+        down = downs[i] if downs is not None else None
+        trial.feed(frame(t, Person(progress=at, source="ankle", conf=0.9, height=height, left=300, right=360, down=down)))
+    return trial
+
+
+def test_a_sudden_drop_that_stays_still_is_a_fall() -> None:
+    trial = fall_trial([190.0] * 20)  # 300px에서 190px로(검사 191: 304 -> 196), 2초 그대로
+
+    assert trial.fallen and trial.done
+
+
+def test_getting_up_within_the_confirm_time_is_not_a_fall() -> None:
+    trial = fall_trial([190.0] * 8 + [300.0] * 12)
+
+    assert not trial.fallen
+
+
+def test_walking_away_shrinks_slowly_and_is_not_a_fall() -> None:
+    trial = fall_trial([300.0 * (0.985 ** (i + 1)) for i in range(30)], moving=True)  # 0.6초에 9%씩
+
+    assert not trial.fallen
+
+
+def test_either_the_skeleton_or_the_box_can_tell_a_fall() -> None:
+    lying = fall_trial([300.0] * 20, downs=[True] * 20)  # 상자는 그대로여도 관절은 누웠다
+    # 검사 191: 상체를 세운 채 주저앉아 관절은 서 있다고 봤지만 상자는 36% 작아졌다
+    sat_upright = fall_trial([190.0] * 20, downs=[False] * 20)
+
+    assert lying.fallen
+    assert sat_upright.fallen
+
+
+def test_a_person_still_moving_on_the_floor_is_not_yet_confirmed() -> None:
+    trial = fall_trial([190.0] * 14, moving=True)  # 1.4초 동안 0.35m 움직였다
+
+    assert not trial.fallen
+
+
+def test_someone_filling_the_frame_in_front_of_the_camera_is_not_a_fall() -> None:
+    trial = new_trial()
+    trial.feed(frame(0.0, person(-0.1)))
+    trial.go(0.0)
+    for i in range(30):  # 검사 183: 카메라 바로 앞에 선 사람의 상자가 화면을 다 채워 가로가 더 길다
+        trial.feed(frame(i / 10, Person(progress=0.0, source="ankle", conf=0.9, height=474, left=0, right=640,
+                                        clipped=True)))
+
+    assert not trial.fallen

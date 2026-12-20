@@ -1,8 +1,15 @@
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Sequence
 
+SHOULDERS = (5, 6)
+HIPS = (11, 12)
 ANKLES = (15, 16)
+# 몸통(어깨→엉덩이)이 세로에서 이보다 많이 기울면 누운 자세다. 다리와 몸통 길이 비율로 주저앉음을 보는 것은
+# 쓰지 않는다: 정상 걷기에서도 카메라 각도에 따라 0.5~1.4로 흔들려, 검사 191에서 주저앉은 사람(0.74~0.96)과 겹쳤다.
+# 주저앉음은 사람 상자가 자기 직전 키보다 갑자기 작아지는 것으로 본다(temi_pi.measure).
+TORSO_TILT_DEG = 60.0
 GAIT_PAIRS = ((11, 12), (13, 14), (15, 16))
 # COCO 17점 뼈대: 얼굴, 팔, 몸통, 다리. 화면에 그리기만 하고 측정에는 발목만 쓴다.
 BONES = (
@@ -26,3 +33,23 @@ def reference_progress(points: Sequence[Sequence[float]], conf: Sequence[float],
 
 def gait_confidence(conf: Sequence[float]) -> float:
     return min(max(conf[a], conf[b]) for a, b in GAIT_PAIRS)
+
+
+def lying(points: Sequence[Sequence[float]], conf: Sequence[float], joint_conf: float) -> bool | None:
+    """True when the torso lies (tilted more than TORSO_TILT_DEG from upright), False when it stands up,
+    None when the shoulders or hips are not seen well enough to tell."""
+    shoulder, hip = (_middle(points, conf, pair, joint_conf) for pair in (SHOULDERS, HIPS))
+    if shoulder is None or hip is None:
+        return None
+    dx, dy = hip[0] - shoulder[0], hip[1] - shoulder[1]
+    if math.hypot(dx, dy) < 1.0:
+        return None
+    return math.degrees(math.atan2(abs(dx), dy)) > TORSO_TILT_DEG
+
+
+def _middle(points: Sequence[Sequence[float]], conf: Sequence[float], pair: tuple[int, int],
+            joint_conf: float) -> tuple[float, float] | None:
+    seen = [points[j] for j in pair if conf[j] >= joint_conf]
+    if not seen:
+        return None
+    return sum(p[0] for p in seen) / len(seen), sum(p[1] for p in seen) / len(seen)

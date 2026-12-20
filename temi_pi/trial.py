@@ -111,7 +111,9 @@ class TrialController:
                 self._last_progress = now
                 self._spawn(self._send("trial.progress",
                                        {"trial_id": trial.trial_id, "position_m": round(trial.position_m, 2)}))
-        if trial.done:
+        if trial.fallen:
+            self._fall(trial)
+        elif trial.done:
             self._finish(trial)
 
     def _start(self, trial_id: int, condition: str) -> None:
@@ -179,6 +181,12 @@ class TrialController:
                  payload["speed_mps"], payload["stopped"], payload["max_persons"], payload["min_confidence"],
                  payload["early_start"])
         self._spawn(self._send("trial.completed", payload))
+
+    def _fall(self, trial: TrialMeasurement) -> None:
+        """넘어진 걸음은 재지 않는다. 서버가 검사를 멈추고 요양사에게 영상통화를 건다."""
+        log.warning("trial %s: the walker is down and not moving, sending safety.alert", trial.trial_id)
+        self._discard()
+        self._spawn(self._send("safety.alert", {"kind": "fall", "detail": f"trial {trial.trial_id}"}))
 
     def _discard(self) -> None:
         self._pose.stop()

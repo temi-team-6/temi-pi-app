@@ -104,6 +104,8 @@ def draw_detections(image: np.ndarray, t: float, detections: tuple[Detection, ..
         for point in d.ankles:
             cv2.circle(image, point, 4, (0, 255, 255), -1)
         text = f"{d.progress:.2f} {d.source} s{d.score:.2f}" if d.progress is not None else f"small s{d.score:.2f}"
+        if d.down:
+            text += " DOWN"
         cv2.putText(image, text, (x1, max(14, y1 - 5)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, color, 1)
     cv2.putText(image, f"t={t:.2f} persons={len(detections)}", (8, image.shape[0] - 10),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
@@ -118,4 +120,6 @@ def _record(d: Detection) -> dict[str, Any]:
         "source": d.source,
         "score": round(d.score, 3),
         "ankles": d.ankles,
+        "joints": [[round(x, 1), round(y, 1), round(c, 2)] for x, y, c in d.joints],
+        "down": d.down,
     }

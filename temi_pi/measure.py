@@ -7,6 +7,7 @@ timing is finer than the frame interval.
 
 from __future__ import annotations
 
+import statistics
 from collections import deque
 from dataclasses import dataclass
 from typing import Any
@@ -21,6 +22,15 @@ MAX_STEP = 0.35
 MAX_SIDESTEP = 1.0  # 한 프레임에 옆으로 움직일 수 있는 거리(직전 상자 높이의 배수)
 OVERLAP_PX = 20.0
 NEAR_DEPTH = 0.3
+# 넘어짐: 자세가 무너진 채 FALL_CONFIRM_S 동안 FALL_MAX_MOVE_M보다 덜 움직이면 넘어진 것이다.
+# 관절점이나 사람 상자 중 하나라도 무너졌다고 하면 무너진 것이다. 관절점이 서 있다고 해도 상자를 덮지 않는다:
+# 검사 191에서 상체를 세운 채 주저앉은 사람을 관절점은 서 있다고 봤다.
+# 상자는 가로가 세로보다 길거나, 직전 FALL_REF_S초 키의 FALL_HEIGHT_DROP배보다 작아지면 무너진 것이다.
+# 멀어지며 걷는 사람은 0.6초에 10% 안팎 작아지고, 검사 191에서 넘어진 사람은 0.6초에 36% 작아졌다.
+FALL_CONFIRM_S = 1.5
+FALL_MAX_MOVE_M = 0.3
+FALL_REF_S = 1.0
+FALL_HEIGHT_DROP = 0.7
 
 
 @dataclass(frozen=True)
@@ -31,6 +41,8 @@ class Person:
     height: float
     left: float = 0.0
     right: float = 0.0
+    down: bool | None = None  # 관절점으로 본 자세: 무너짐, 서 있음, 모름(None)
+    clipped: bool = False  # 상자가 화면 가장자리에 잘렸다: 상자 모양으로는 자세를 알 수 없다
 
 
 @dataclass(frozen=True)
@@ -54,6 +66,7 @@ class TrialMeasurement:
         self.max_persons = 0
         self.min_conf: float | None = None
         self.stopped = False
+        self.fallen = False
         self.position_m: float | None = None
         self.frames = 0
         self.done = False
@@ -62,6 +75,8 @@ class TrialMeasurement:
         self._window: deque[tuple[float, float]] = deque()
         self._low_since: float | None = None
         self._last_person: Person | None = None
+        self._heights: deque[tuple[float, float]] = deque()
+        self._down_since: tuple[float, float] | None = None
 
     def go(self, t: float) -> None:
         self.went_at = t
@@ -132,6 +147,8 @@ class TrialMeasurement:
                 self.done = True
         if self.start_t is not None and not self.done:
             self._check_stop(obs.t, main.progress)
+        if not self.done:
+            self._check_fall(obs.t, main)
         self._prev, self._last_person = (obs.t, main.progress), main
         self.expire(obs.t)
 
@@ -149,6 +166,28 @@ class TrialMeasurement:
                 self.stopped = True
         else:
             self._low_since = None
+
+    def _check_fall(self, t: float, person: Person) -> None:
+        box_down: bool | None = None
+        if not person.clipped:  # 카메라 바로 앞에 선 사람은 화면을 다 채워 가로가 더 길어 보인다(검사 183)
+            usual = statistics.median(h for _, h in self._heights) if self._heights else None
+            box_down = person.right - person.left > person.height or (
+                usual is not None and person.height < FALL_HEIGHT_DROP * usual)
+        if person.down is None and box_down is None:
+            return
+        down = bool(person.down) or bool(box_down)
+        if not down:
+            self._down_since = None
+            if box_down is not None:
+                self._heights.append((t, person.height))
+                while t - self._heights[0][0] > FALL_REF_S:
+                    self._heights.popleft()
+            return
+        if self._down_since is None or abs(person.progress - self._down_since[1]) * self.course_m > FALL_MAX_MOVE_M:
+            self._down_since = (t, person.progress)  # 무너진 자세가 시작됐거나 아직 움직이고 있다
+        elif t - self._down_since[0] >= FALL_CONFIRM_S:
+            self.fallen = True
+            self.done = True
 
     def result(self) -> dict[str, Any]:
         speed = duration = None

@@ -298,3 +298,23 @@ def test_new_start_replaces_an_unfinished_trial() -> None:
         assert h.pose.running and h.pose.starts == 2
 
     asyncio.run(scenario())
+
+
+def test_a_fall_sends_a_safety_alert_instead_of_a_result() -> None:
+    async def scenario() -> None:
+        h = Harness()
+        await h.controller.handle({"type": "trial.start", "payload": {"trial_id": 5, "condition": "single"}})
+        h.see()
+        await h.controller.handle({"type": "trial.go", "payload": {"trial_id": 5}})
+        while h.pose.running:
+            h.clock.now += 0.1
+            h.controller.observe(Observation(t=h.clock.now, persons=(
+                Person(progress=0.1, source="ankle", conf=0.9, height=300, down=True),)))  # 출발하자마자 넘어졌다
+        await h.settle()
+
+        assert h.types()[-1] == "safety.alert" and "trial.completed" not in h.types()
+        assert h.sent[-1][1]["kind"] == "fall"
+        assert h.recorder.calls[-1] == ("cancel", None)
+        assert h.clock.now - 100.0 < 2.5  # 넘어진 뒤 1.5초 남짓에 알린다
+
+    asyncio.run(scenario())

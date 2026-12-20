@@ -14,7 +14,7 @@ import numpy as np
 
 from .config import Config
 from .course import Course
-from .keypoints import ANKLES, BONES, gait_confidence, reference_progress
+from .keypoints import ANKLES, BONES, gait_confidence, lying, reference_progress
 from .measure import Observation, Person
 
 if TYPE_CHECKING:
@@ -24,7 +24,8 @@ log = logging.getLogger("pose")
 
 CLOCK_SKEW_LIMIT_S = 1.0
 SKELETON_MARK_S = 0.5
-JOINT_CONF = 0.3  # 이보다 자신 없는 관절점은 그리지 않는다
+JOINT_CONF = 0.3  # 이보다 자신 없는 관절점은 그리지 않고 자세 판단에도 쓰지 않는다
+EDGE_PX = 3.0  # 상자가 화면 가장자리에서 이만큼 안이면 잘린 것이다
 JOINT_COLOR = (255, 200, 0)
 ANKLE_COLOR = (0, 255, 255)
 PREVIEW_JPEG_QUALITY = 70
@@ -136,6 +137,8 @@ class Detection:
     source: str | None
     score: float
     ankles: tuple[tuple[int, int], ...]
+    joints: Skeleton = ()
+    down: bool | None = None
 
 
 class PoseEstimator:
@@ -165,18 +168,21 @@ class PoseEstimator:
             scores = result.boxes.conf.tolist()
             points = result.keypoints.xy.tolist()
             confs = result.keypoints.conf.tolist() if result.keypoints.conf is not None else None
-            self._skeletons = (t, skeletons(points, confs))
+            found = skeletons(points, confs)
+            self._skeletons = (t, found)
             for i, (x1, y1, x2, y2) in enumerate(boxes):
                 ankles = tuple((round(points[i][j][0]), round(points[i][j][1])) for j in ANKLES)
                 if (y2 - y1) < self._config.min_person_height * height:
-                    detections.append(Detection((x1, y1, x2, y2), False, None, None, scores[i], ankles))
+                    detections.append(Detection((x1, y1, x2, y2), False, None, None, scores[i], ankles, found[i]))
                     continue
                 conf = confs[i] if confs is not None else [1.0] * 17
                 value, source = reference_progress(points[i], conf, (x1, y1, x2, y2), progress=progress,
                                                    ankle_conf=self._config.ankle_conf)
+                down = lying(points[i], conf, JOINT_CONF)
+                clipped = min(x1, y1) <= EDGE_PX or x2 >= width - EDGE_PX or y2 >= height - EDGE_PX
                 persons.append(Person(progress=value, source=source, conf=gait_confidence(conf), height=y2 - y1,
-                                      left=x1, right=x2))
-                detections.append(Detection((x1, y1, x2, y2), True, value, source, scores[i], ankles))
+                                      left=x1, right=x2, down=down, clipped=clipped))
+                detections.append(Detection((x1, y1, x2, y2), True, value, source, scores[i], ankles, found[i], down))
         self.detections = tuple(detections)
         return Observation(t=t, persons=tuple(persons))
 

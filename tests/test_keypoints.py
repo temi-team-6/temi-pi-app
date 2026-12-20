@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from temi_pi.keypoints import gait_confidence, reference_progress
+from temi_pi.keypoints import gait_confidence, lying, reference_progress
 
 BOX = (100.0, 50.0, 300.0, 450.0)
 
@@ -45,3 +45,20 @@ def test_gait_confidence_takes_the_better_side_of_each_joint_pair() -> None:
     c[16] = 0.4
 
     assert gait_confidence(c) == 0.8
+
+
+def body(shoulder: tuple[float, float], hip: tuple[float, float], ankle: tuple[float, float]) -> list[list[float]]:
+    points = [[0.0, 0.0] for _ in range(17)]
+    points[5] = points[6] = list(shoulder)
+    points[11] = points[12] = list(hip)
+    points[15] = points[16] = list(ankle)
+    return points
+
+
+def test_a_torso_on_its_side_is_lying_and_an_upright_one_is_not() -> None:
+    seen = [0.9] * 17
+    assert lying(body((200, 100), (200, 200), (200, 330)), seen, 0.3) is False  # 서 있음
+    assert lying(body((200, 100), (215, 200), (260, 215)), seen, 0.3) is False  # 상체를 세운 채 주저앉음
+    assert lying(body((100, 300), (220, 320), (340, 330)), seen, 0.3) is True  # 누움: 몸통이 옆으로 눕다
+    hidden_hips = [0.9] * 11 + [0.1, 0.1] + [0.9] * 4
+    assert lying(body((100, 300), (220, 320), (340, 330)), hidden_hips, 0.3) is None
