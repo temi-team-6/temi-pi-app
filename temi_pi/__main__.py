@@ -28,8 +28,13 @@ def check() -> None:
         if config.line_detect:
             from .lines import find_course
 
-            found = find_course(frame, config.tape_hsv_low, config.tape_hsv_high, config.floor_top)
-            print("tape lines: " + ("not found, using START_LINE/END_LINE" if found is None else "found"))
+            anywhere = find_course(frame, config.tape_hsv_low, config.tape_hsv_high, config.floor_top)
+            if anywhere is not None:  # 기준 없이 찾은 선: START_LINE·END_LINE을 정할 때 참고한다
+                start_env, end_env = (",".join(f"{v:.4f}" for point in line for v in point)
+                                      for line in (anywhere.start, anywhere.end))
+                print(f"tape lines anywhere on the floor: START_LINE={start_env} END_LINE={end_env}")
+            found = find_course(frame, config.tape_hsv_low, config.tape_hsv_high, config.floor_top, config.course)
+            print("tape lines near START_LINE/END_LINE: " + ("not found" if found is None else "found"))
             if found is not None:
                 estimator.use_course(found)
         started = time.perf_counter()
@@ -76,7 +81,7 @@ async def run() -> None:
                         lambda obs: loop.call_soon_threadsafe(controller.observe, obs), trace)
         if config.line_detect:
             tracker = CourseTracker(lambda: camera.latest()[2], config.tape_hsv_low, config.tape_hsv_high,
-                                    config.floor_top, estimator.use_course)
+                                    config.floor_top, estimator.use_course, reference=config.course)
             tracker.start(paused=lambda: pose.running)
         def report(type_: str, payload: dict[str, Any]) -> None:
             asyncio.run_coroutine_threadsafe(link.send(type_, payload), loop)

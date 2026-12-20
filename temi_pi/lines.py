@@ -2,10 +2,17 @@
 
 The camera rides on Temi, and Temi never stops at exactly the same heading, so lines fixed in pixels
 drift off the floor marks. Tape pixels are picked by HSV colour, joined into long, roughly horizontal
-strips (pieces of one tape split by a foot are merged back). The lowest strip, closest to the camera,
-is the start line. The end line is a strip above it; far away the tape shrinks to a 1-2 px line whose
-colour is mostly washed out, so when no strip is there it is searched as a thin line that is darker
-than the floor and teal-tinted (grey tile seams have no hue), joined across gaps by a Hough transform.
+strips (pieces of one tape split by a foot are merged back). The biggest strip, closest to the camera,
+is the start line (the lowest one could be a chair edge that looks teal for a moment). The end line is a
+strip above it; far away the tape shrinks to a 1-2 px line whose colour is mostly washed out, so when no
+strip is there it is searched as a thin line that is darker than the floor and teal-tinted (grey tile
+seams have no hue), joined across gaps by a Hough transform.
+
+With a reference course (START_LINE/END_LINE, where the tape was when the course was set up) both lines
+are searched only near it. The start line must be within MAX_SHIFT_PX of its reference; the end line is
+looked for only in a band around the reference end moved by as much as the start line moved, and there
+it may be plain dark: far away the tape is often grey, and the band keeps shelf edges and seams out.
+When the end tape is not in the band there is no course: a guessed line would measure wrong silently.
 """
 
 from __future__ import annotations
@@ -44,6 +51,13 @@ THIN_GAP_PX = 8
 THIN_VOTES = 15
 THIN_ABOVE_START_PX = 10
 COLLINEAR_PX = 4.0
+MAX_SHIFT_PX = 80.0  # 시작선이 기준보다 이보다 많이 움직이면 Temi 자리가 달라진 것이다
+MAX_TURN_DEG = 10.0
+END_BAND_PX = 20.0
+END_REACH = 0.3  # 예측한 끝선 양 끝에서 길이의 이만큼 더 본다
+END_MIN_SHARE = 0.5  # 예측한 끝선 길이의 이만큼은 보여야 끝선이다
+# 바닥보다 이만큼 어두워야 끝선 테이프다(블랙햇). 실제 화면에서 먼 테이프는 평균 56, 타일 이음새는 상위 1%가 12~16이었다.
+END_DARKER = 30
 
 
 class Strip:
@@ -96,18 +110,65 @@ def find_strips(frame: np.ndarray, low: HSV, high: HSV, floor_top: float) -> lis
             and len(s.points) >= MIN_THICKNESS_PX * s.length and abs(s.tilt) <= MAX_TILT_DEG]
 
 
-def find_course(frame: np.ndarray, low: HSV, high: HSV, floor_top: float) -> Course | None:
+def find_course(frame: np.ndarray, low: HSV, high: HSV, floor_top: float,
+                reference: Course | None = None) -> Course | None:
     strips = find_strips(frame, low, high, floor_top)
+    height, width = frame.shape[:2]
+    if reference is not None:
+        return _near_reference(frame, strips, reference)
     if not strips:
         return None
-    start = max(strips, key=lambda s: s.center[1])
+    start = max(strips, key=lambda s: len(s.points))
     above = [s for s in strips if s is not start and s.center[1] < start.center[1]]
     top = min(start.ends[0][1], start.ends[1][1])
     end = max(above, key=lambda s: s.length) if above else find_thin_line(frame, low, high, floor_top, top)
     if end is None:
         return None
-    height, width = frame.shape[:2]
     return Course(start=start.line(width, height), end=end.line(width, height))
+
+
+def _near_reference(frame: np.ndarray, strips: list[Strip], reference: Course) -> Course | None:
+    height, width = frame.shape[:2]
+    ref_start, ref_end = (Strip(np.array(line, dtype=float)) for line in reference.pixels(width, height))
+    near = [s for s in strips if _turn(s, ref_start) <= MAX_TURN_DEG
+            and float(np.linalg.norm(s.center - ref_start.center)) <= MAX_SHIFT_PX]
+    if not near:
+        return None
+    start = max(near, key=lambda s: len(s.points))
+    expected = Strip(np.array(ref_end.ends) + (start.center - ref_start.center))
+    fits = [s for s in strips if s is not start and _in_band(s, expected) and s.length >= END_MIN_SHARE * expected.length]
+    end = max(fits, key=lambda s: s.length) if fits else _dark_line_near(frame, expected)
+    if end is None:
+        return None
+    return Course(start=start.line(width, height), end=end.line(width, height))
+
+
+def _turn(a: Strip, b: Strip) -> float:
+    angle = abs(a.tilt - b.tilt) % 180.0
+    return min(angle, 180.0 - angle)
+
+
+def _in_band(strip: Strip, expected: Strip) -> bool:
+    along = float((strip.center - expected.center) @ expected.direction)
+    return (expected.distance(strip.center) <= END_BAND_PX and _turn(strip, expected) <= MAX_TURN_DEG
+            and abs(along) <= (0.5 + END_REACH) * expected.length)
+
+
+def _dark_line_near(frame: np.ndarray, expected: Strip) -> Strip | None:
+    """The end tape as a line darker than the floor, of any hue, inside the band around the expected end."""
+    height, width = frame.shape[:2]
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    darker = cv2.morphologyEx(gray, cv2.MORPH_BLACKHAT,
+                              cv2.getStructuringElement(cv2.MORPH_RECT, (THIN_KERNEL, THIN_KERNEL)))
+    ys, xs = np.mgrid[0:height, 0:width]
+    rel = np.stack((xs - expected.center[0], ys - expected.center[1]), axis=-1)
+    off = np.abs(rel @ np.array([-expected.direction[1], expected.direction[0]]))
+    along = np.abs(rel @ expected.direction)
+    band = (off <= END_BAND_PX) & (along <= (0.5 + END_REACH) * expected.length)
+    line = _longest_line(((darker >= END_DARKER) & band).astype(np.uint8) * 255, width)
+    if line is None or _turn(line, expected) > MAX_TURN_DEG or line.length < END_MIN_SHARE * expected.length:
+        return None
+    return line
 
 
 def find_thin_line(frame: np.ndarray, low: HSV, high: HSV, floor_top: float, below_y: float) -> Strip | None:
@@ -121,6 +182,11 @@ def find_thin_line(frame: np.ndarray, low: HSV, high: HSV, floor_top: float, bel
             & (saturation >= THIN_MIN_SATURATION)).astype(np.uint8) * 255
     mask[: int(height * floor_top)] = 0
     mask[max(0, int(below_y) - THIN_ABOVE_START_PX):] = 0
+    return _longest_line(mask, width)
+
+
+def _longest_line(mask: np.ndarray, width: int) -> Strip | None:
+    """The longest roughly horizontal line in the mask, with the segments on it joined across gaps."""
     found = cv2.HoughLinesP(mask, 1, np.pi / 360, threshold=THIN_VOTES, minLineLength=int(MIN_LENGTH * width),
                             maxLineGap=THIN_GAP_PX)
     if found is None:
@@ -151,8 +217,7 @@ def _same_line(strip: Strip, piece: Strip) -> bool:
         return False
     if piece.length < SHORT_PIECE_PX:
         return True
-    angle = abs(strip.tilt - piece.tilt) % 180.0
-    return min(angle, 180.0 - angle) <= MERGE_ANGLE_DEG
+    return _turn(strip, piece) <= MERGE_ANGLE_DEG
 
 
 class CourseTracker:
@@ -165,8 +230,10 @@ class CourseTracker:
     """
 
     def __init__(self, latest_frame: Callable[[], np.ndarray | None], low: HSV, high: HSV, floor_top: float,
-                 apply: Callable[[Course], None], *, clock: Callable[[], float] = time.monotonic) -> None:
+                 apply: Callable[[Course], None], *, reference: Course | None = None,
+                 clock: Callable[[], float] = time.monotonic) -> None:
         self._latest_frame = latest_frame
+        self._reference = reference
         self._low = low
         self._high = high
         self._floor_top = floor_top
@@ -183,7 +250,7 @@ class CourseTracker:
         now = self._clock()
         self._finds = [f for f in self._finds if now - f[0] <= STABLE_WINDOW_S]
         height, width = frame.shape[:2]
-        course = find_course(frame, self._low, self._high, self._floor_top)
+        course = find_course(frame, self._low, self._high, self._floor_top, self._reference)
         if course is not None:
             self._finds.append((now, course, course.pixels(width, height)))
         if not self._finds:

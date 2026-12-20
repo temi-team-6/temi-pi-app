@@ -13,14 +13,16 @@ NEAR = ((240, 440), (442, 383))
 FAR = ((70, 226), (182, 220))
 TAPE = tuple(int(v) for v in cv2.cvtColor(np.uint8([[[87, 127, 150]]]), cv2.COLOR_HSV2BGR)[0, 0])
 FAINT = tuple(int(v) for v in cv2.cvtColor(np.uint8([[[98, 20, 150]]]), cv2.COLOR_HSV2BGR)[0, 0])
+SEAM = (185, 185, 185)  # 실제 타일 이음새처럼 바닥보다 조금만 어둡다
+GREY_TAPE = (110, 110, 110)  # 멀어서 색이 날아간 끝선 테이프
 
 
 def floor() -> np.ndarray:
     image = np.full((H, W, 3), 205, np.uint8)
     for y in range(180, H, 40):
-        cv2.line(image, (0, y), (W, y + 15), (150, 150, 150), 1)
+        cv2.line(image, (0, y), (W, y + 15), SEAM, 1)
     for x in range(0, W, 80):
-        cv2.line(image, (x, H), (x + 60, 180), (150, 150, 150), 1)
+        cv2.line(image, (x, H), (x + 60, 180), SEAM, 1)
     return image
 
 
@@ -112,6 +114,67 @@ def test_grey_tile_seams_are_not_an_end_line() -> None:
 
 def test_one_tape_is_not_a_course() -> None:
     assert find_course(tape(floor(), NEAR, 8), LOW, HIGH, FLOOR_TOP) is None
+
+
+def test_a_small_teal_glint_below_the_start_tape_is_not_the_start() -> None:
+    image = both_lines()
+    cv2.line(image, (40, 462), (100, 470), TAPE, 3)  # 의자 모서리가 잠깐 청록색으로 보인다
+
+    course = find_course(image, LOW, HIGH, FLOOR_TOP)
+
+    assert course is not None
+    assert close_to(course.start, NEAR)
+
+
+def normalized(line: tuple[tuple[int, int], tuple[int, int]]) -> tuple[tuple[float, float], tuple[float, float]]:
+    (x1, y1), (x2, y2) = line
+    return (x1 / W, y1 / H), (x2 / W, y2 / H)
+
+
+REFERENCE = Course(start=normalized(NEAR), end=normalized(FAR))
+
+
+def grey_far_line(line: tuple[tuple[int, int], tuple[int, int]] = FAR) -> np.ndarray:
+    image = tape(floor(), NEAR, 8)
+    cv2.line(image, line[0], line[1], GREY_TAPE, 2)
+    return image
+
+
+def test_near_the_reference_a_grey_end_tape_is_found_and_dark_edges_elsewhere_are_not() -> None:
+    image = grey_far_line()
+    cv2.line(image, (420, 250), (600, 262), (60, 60, 60), 3)  # 선반 모서리
+
+    course = find_course(image, LOW, HIGH, FLOOR_TOP, REFERENCE)
+
+    assert course is not None
+    assert close_to(course.start, NEAR)
+    assert max(on_line(course.end, p) for p in FAR) <= 2.0
+
+
+def test_the_end_is_searched_where_the_start_moved_to() -> None:
+    image = tape(floor(), MOVED_NEAR, 8)
+    moved_far = ((70, 201), (182, 195))  # Temi가 고개를 들어 화면 전체가 25px 올라갔다
+    cv2.line(image, moved_far[0], moved_far[1], GREY_TAPE, 2)
+
+    course = find_course(image, LOW, HIGH, FLOOR_TOP, REFERENCE)
+
+    assert course is not None
+    assert close_to(course.start, MOVED_NEAR)
+    assert max(on_line(course.end, p) for p in moved_far) <= 2.0
+
+
+def test_no_end_tape_in_the_band_is_no_course_not_a_guessed_line() -> None:
+    image = grey_far_line(((70, 286), (182, 280)))  # 예상한 곳보다 60px 아래
+
+    assert find_course(image, LOW, HIGH, FLOOR_TOP, REFERENCE) is None
+    assert find_course(tape(floor(), NEAR, 8), LOW, HIGH, FLOOR_TOP, REFERENCE) is None
+
+
+def test_a_start_tape_far_from_the_reference_is_no_course() -> None:
+    image = tape(floor(), ((240, 330), (442, 273)), 8)  # Temi가 다른 자리에 섰다: 시작선이 110px 위
+    cv2.line(image, FAR[0], FAR[1], GREY_TAPE, 2)
+
+    assert find_course(image, LOW, HIGH, FLOOR_TOP, REFERENCE) is None
 
 
 class FakeClock:
