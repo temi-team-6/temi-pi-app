@@ -8,8 +8,10 @@ COURSE_M = 4.0
 
 
 def person(progress: float, height: float = 300.0, source: str = "ankle", conf: float = 0.9,
-           left: float = 300.0) -> Person:
-    return Person(progress=progress, source=source, conf=conf, height=height, left=left, right=left + 60)
+           left: float = 300.0, feet: float | None = None) -> Person:
+    """feet를 주지 않으면 두 발을 모은 사람이다(두 발목 가운데 = 앞발)."""
+    return Person(progress=progress, source=source, conf=conf, height=height, left=left, right=left + 60,
+                  feet=progress if feet is None else feet)
 
 
 def frame(t: float, *persons: Person) -> Observation:
@@ -98,6 +100,41 @@ def test_standing_still_inside_the_course_is_a_stop() -> None:
 
     result = trial.result()
     assert result["stopped"] is True
+    assert result["speed_mps"] is not None
+
+
+def test_standing_still_for_a_moment_is_not_a_stop() -> None:
+    trial = new_trial()
+    trial.feed(frame(0.0, person(-0.05)))
+    trial.go(0.0)
+    walk(trial, speed_mps=1.0, start=-0.05, t0=0.0, fps=10, until_t=1.5)
+    middle = -0.05 + 1.0 / COURSE_M * 1.5
+    t = 1.6
+    while t < 2.5:  # 1초 서 있다: 1초 창의 속도가 기준 아래인 것은 STOP_CONFIRM_S보다 짧다
+        trial.feed(frame(t, person(middle)))
+        t += 0.1
+    walk(trial, speed_mps=1.0, start=middle, t0=2.5, fps=10, until_t=10.0)
+
+    assert trial.result()["stopped"] is False
+
+
+def test_bringing_the_back_foot_up_beside_the_planted_front_foot_is_not_a_stop() -> None:
+    # 검사 205·213: 앞발이 1초 넘게 딛고 있는 동안 뒷발이 앞발 옆까지 온다. 앞발만 보면 멈춘 것 같다.
+    trial = new_trial()
+    trial.feed(frame(0.0, person(-0.05)))
+    trial.go(0.0)
+    walk(trial, speed_mps=0.6, start=-0.05, t0=0.0, fps=10, until_t=2.0)
+    front = -0.05 + 0.6 / COURSE_M * 2.0
+    step = 0.45 / COURSE_M
+    t = 2.1
+    while t < 3.3:
+        back = min(front, front - step + step * (t - 2.0) / 1.3)
+        trial.feed(frame(t, person(front, feet=(front + back) / 2)))
+        t += 0.1
+    walk(trial, speed_mps=0.6, start=front, t0=3.3, fps=10, until_t=12.0)
+
+    result = trial.result()
+    assert result["stopped"] is False
     assert result["speed_mps"] is not None
 
 

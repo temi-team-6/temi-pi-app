@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from temi_pi.keypoints import gait_confidence, lying, reference_progress
+import pytest
+
+from temi_pi.keypoints import feet_progress, gait_confidence, lying, reference_progress
 
 BOX = (100.0, 50.0, 300.0, 450.0)
 
@@ -37,6 +39,17 @@ def test_one_visible_ankle_is_enough() -> None:
 def test_hidden_ankles_fall_back_to_the_bottom_of_the_box() -> None:
     assert reference_progress(keypoints(), conf(ankles=0.1), BOX, progress=toward_top,
                               ankle_conf=0.3) == (0.05, "box")
+
+
+def test_the_feet_point_is_halfway_between_both_ankles() -> None:
+    assert feet_progress(keypoints(), conf(), progress=toward_top, ankle_conf=0.3) == pytest.approx(0.2)
+
+
+def test_the_feet_point_needs_both_ankles() -> None:
+    c = conf()
+    c[16] = 0.1
+
+    assert feet_progress(keypoints(), c, progress=toward_top, ankle_conf=0.3) is None
 
 
 def test_gait_confidence_takes_the_better_side_of_each_joint_pair() -> None:

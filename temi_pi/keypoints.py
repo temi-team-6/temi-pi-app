@@ -31,6 +31,15 @@ def reference_progress(points: Sequence[Sequence[float]], conf: Sequence[float],
     return progress((x1 + x2) / 2.0, y2), "box"
 
 
+def feet_progress(points: Sequence[Sequence[float]], conf: Sequence[float], *,
+                  progress: Callable[[float, float], float], ankle_conf: float) -> float | None:
+    """Course progress of the point between the two ankles, or None unless both are seen. It keeps moving
+    while the leading foot is planted and the other foot comes up beside it."""
+    if any(conf[j] < ankle_conf for j in ANKLES):
+        return None
+    return sum(progress(points[j][0], points[j][1]) for j in ANKLES) / len(ANKLES)
+
+
 def gait_confidence(conf: Sequence[float]) -> float:
     return min(max(conf[a], conf[b]) for a, b in GAIT_PAIRS)
 

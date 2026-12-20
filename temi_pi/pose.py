@@ -14,7 +14,7 @@ import numpy as np
 
 from .config import Config
 from .course import Course
-from .keypoints import ANKLES, BONES, gait_confidence, lying, reference_progress
+from .keypoints import ANKLES, BONES, feet_progress, gait_confidence, lying, reference_progress
 from .measure import Observation, Person
 
 if TYPE_CHECKING:
@@ -139,6 +139,7 @@ class Detection:
     ankles: tuple[tuple[int, int], ...]
     joints: Skeleton = ()
     down: bool | None = None
+    feet: float | None = None
 
 
 class PoseEstimator:
@@ -178,11 +179,13 @@ class PoseEstimator:
                 conf = confs[i] if confs is not None else [1.0] * 17
                 value, source = reference_progress(points[i], conf, (x1, y1, x2, y2), progress=progress,
                                                    ankle_conf=self._config.ankle_conf)
+                feet = feet_progress(points[i], conf, progress=progress, ankle_conf=self._config.ankle_conf)
                 down = lying(points[i], conf, JOINT_CONF)
                 clipped = min(x1, y1) <= EDGE_PX or x2 >= width - EDGE_PX or y2 >= height - EDGE_PX
                 persons.append(Person(progress=value, source=source, conf=gait_confidence(conf), height=y2 - y1,
-                                      left=x1, right=x2, down=down, clipped=clipped))
-                detections.append(Detection((x1, y1, x2, y2), True, value, source, scores[i], ankles, found[i], down))
+                                      left=x1, right=x2, down=down, clipped=clipped, feet=feet))
+                detections.append(Detection((x1, y1, x2, y2), True, value, source, scores[i], ankles, found[i], down,
+                                            feet))
         self.detections = tuple(detections)
         return Observation(t=t, persons=tuple(persons))
 

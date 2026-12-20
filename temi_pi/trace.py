@@ -118,6 +118,7 @@ def _record(d: Detection) -> dict[str, Any]:
         "kept": d.kept,
         "progress": round(d.progress, 3) if d.progress is not None else None,
         "source": d.source,
+        "feet": round(d.feet, 3) if d.feet is not None else None,
         "score": round(d.score, 3),
         "ankles": d.ankles,
         "joints": [[round(x, 1), round(y, 1), round(c, 2)] for x, y, c in d.joints],

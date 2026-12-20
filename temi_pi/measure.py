@@ -3,6 +3,10 @@
 A position is the course progress of the person's leading foot: 0 on the start line, 1 on the end
 line (temi_pi.course). Line crossings are interpolated between the two frames around the line, so the
 timing is finer than the frame interval.
+
+Stops are judged on the point between the two feet instead (Person.feet). A slow walker who brings the back
+foot up beside the planted leading foot, not past it, keeps the leading foot still for about a second, and
+the leading foot alone read that as a stop (trials 205 and 213).
 """
 
 from __future__ import annotations
@@ -43,6 +47,7 @@ class Person:
     right: float = 0.0
     down: bool | None = None  # 관절점으로 본 자세: 무너짐, 서 있음, 모름(None)
     clipped: bool = False  # 상자가 화면 가장자리에 잘렸다: 상자 모양으로는 자세를 알 수 없다
+    feet: float | None = None  # 두 발목 가운데의 진행도(멈춤 판단용). 한쪽 발목이라도 안 보이면 None
 
 
 @dataclass(frozen=True)
@@ -145,8 +150,8 @@ class TrialMeasurement:
                 self.end_t = _interpolate(prev, (obs.t, main.progress), 1.0)
                 self.end_source = main.source
                 self.done = True
-        if self.start_t is not None and not self.done:
-            self._check_stop(obs.t, main.progress)
+        if self.start_t is not None and not self.done and main.feet is not None:
+            self._check_stop(obs.t, main.feet)
         if not self.done:
             self._check_fall(obs.t, main)
         self._prev, self._last_person = (obs.t, main.progress), main
@@ -161,7 +166,7 @@ class TrialMeasurement:
             return
         if abs(progress - old_progress) * self.course_m / (t - old_t) < STOP_SPEED_MPS:
             if self._low_since is None:
-                self._low_since = old_t
+                self._low_since = t
             elif t - self._low_since >= STOP_CONFIRM_S:
                 self.stopped = True
         else:
