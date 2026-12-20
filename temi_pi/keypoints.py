@@ -4,6 +4,13 @@ from collections.abc import Callable, Sequence
 
 ANKLES = (15, 16)
 GAIT_PAIRS = ((11, 12), (13, 14), (15, 16))
+# COCO 17점 뼈대: 얼굴, 팔, 몸통, 다리. 화면에 그리기만 하고 측정에는 발목만 쓴다.
+BONES = (
+    (0, 1), (0, 2), (1, 3), (2, 4),
+    (5, 7), (7, 9), (6, 8), (8, 10),
+    (5, 6), (5, 11), (6, 12), (11, 12),
+    (11, 13), (13, 15), (12, 14), (14, 16),
+)
 
 Box = tuple[float, float, float, float]
 

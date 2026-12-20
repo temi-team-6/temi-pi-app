@@ -43,7 +43,7 @@ def check() -> None:
             print(f"  progress={person.progress:.2f} ({person.source}) height={person.height:.0f}px "
                   f"gait_conf={person.conf:.2f}")
         estimator.save_check_image(frame, CHECK_IMAGE)
-        print(f"saved {CHECK_IMAGE}: green = start line, red = end line, yellow = ankles")
+        print(f"saved {CHECK_IMAGE}: green = start line, red = end line, yellow = ankles, light blue = other joints")
     finally:
         camera.close()
 

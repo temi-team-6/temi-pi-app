@@ -14,7 +14,7 @@ PAGE = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="wi
 <title>Pi 카메라</title>
 <body style="margin:0;background:#111;color:#ddd;font-family:sans-serif">
 <img src="/stream?token={token}" style="width:100%;max-width:960px;display:block;margin:auto">
-<p style="text-align:center">초록 시작선 · 빨강 끝선 · 노랑 발목(측정 중일 때)</p>
+<p style="text-align:center">초록 시작선 · 빨강 끝선 · 노랑 발목 · 하늘색 다른 관절(측정 중일 때)</p>
 </body>"""
 
 

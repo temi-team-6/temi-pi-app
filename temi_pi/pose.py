@@ -14,7 +14,7 @@ import numpy as np
 
 from .config import Config
 from .course import Course
-from .keypoints import ANKLES, gait_confidence, reference_progress
+from .keypoints import ANKLES, BONES, gait_confidence, reference_progress
 from .measure import Observation, Person
 
 if TYPE_CHECKING:
@@ -23,11 +23,17 @@ if TYPE_CHECKING:
 log = logging.getLogger("pose")
 
 CLOCK_SKEW_LIMIT_S = 1.0
-ANKLE_MARK_S = 0.5
+SKELETON_MARK_S = 0.5
+JOINT_CONF = 0.3  # 이보다 자신 없는 관절점은 그리지 않는다
+JOINT_COLOR = (255, 200, 0)
+ANKLE_COLOR = (0, 255, 255)
 PREVIEW_JPEG_QUALITY = 70
 CAMERA_BY_ID = "/dev/v4l/by-id/*-video-index0"
 REOPEN_AFTER_S = 1.0
 ROTATIONS = {0: None, 90: cv2.ROTATE_90_CLOCKWISE, 180: cv2.ROTATE_180, 270: cv2.ROTATE_90_COUNTERCLOCKWISE}
+
+# 한 사람의 관절점 17개: (x, y, 신뢰도)
+Skeleton = tuple[tuple[float, float, float], ...]
 
 
 class Camera:
@@ -140,7 +146,7 @@ class PoseEstimator:
         self.course = config.course
         self._model = YOLO(str(config.model_path), task="pose")
         self._model.predict(np.zeros((480, 640, 3), dtype=np.uint8), imgsz=config.image_size, verbose=False)
-        self._ankles: tuple[float, list[tuple[int, int]]] = (0.0, [])
+        self._skeletons: tuple[float, list[Skeleton]] = (0.0, [])
         self.detections: tuple[Detection, ...] = ()
         log.info("model ready: %s imgsz=%s", Path(config.model_path).name, config.image_size)
 
@@ -159,7 +165,7 @@ class PoseEstimator:
             scores = result.boxes.conf.tolist()
             points = result.keypoints.xy.tolist()
             confs = result.keypoints.conf.tolist() if result.keypoints.conf is not None else None
-            self._ankles = (t, ankle_pixels(points))
+            self._skeletons = (t, skeletons(points, confs))
             for i, (x1, y1, x2, y2) in enumerate(boxes):
                 ankles = tuple((round(points[i][j][0]), round(points[i][j][1])) for j in ANKLES)
                 if (y2 - y1) < self._config.min_person_height * height:
@@ -177,22 +183,25 @@ class PoseEstimator:
     def use_course(self, course: Course) -> None:
         self.course = course
 
-    def recent_ankles(self, t: float) -> list[tuple[int, int]]:
-        seen_at, ankles = self._ankles
-        return ankles if abs(t - seen_at) <= ANKLE_MARK_S else []
+    def recent_skeletons(self, t: float) -> list[Skeleton]:
+        seen_at, found = self._skeletons
+        return found if abs(t - seen_at) <= SKELETON_MARK_S else []
 
     def save_check_image(self, frame: np.ndarray, path: Path) -> None:
         result = self._model.predict(frame, imgsz=self._config.image_size, conf=self._config.detection_conf,
                                      verbose=False)[0]
-        ankles = ankle_pixels(result.keypoints.xy.tolist()) if result.keypoints is not None else []
-        cv2.imwrite(str(path), draw_course(frame, self.course, ankles))
+        keypoints = result.keypoints
+        found = skeletons(keypoints.xy.tolist(), keypoints.conf.tolist() if keypoints.conf is not None else None) \
+            if keypoints is not None else []
+        cv2.imwrite(str(path), draw_course(frame, self.course, found))
 
 
-def ankle_pixels(points: list[list[list[float]]]) -> list[tuple[int, int]]:
-    return [(round(person[j][0]), round(person[j][1])) for person in points for j in ANKLES]
+def skeletons(points: list[list[list[float]]], confs: list[list[float]] | None) -> list[Skeleton]:
+    return [tuple((p[0], p[1], confs[i][j] if confs is not None else 1.0) for j, p in enumerate(person))
+            for i, person in enumerate(points)]
 
 
-def draw_course(frame: np.ndarray, course: Course, ankles: list[tuple[int, int]],
+def draw_course(frame: np.ndarray, course: Course, people: list[Skeleton],
                 warning: str | None = None) -> np.ndarray:
     image = frame.copy()
     height, width = image.shape[:2]
@@ -201,8 +210,14 @@ def draw_course(frame: np.ndarray, course: Course, ankles: list[tuple[int, int]]
         if ends is not None:
             cv2.line(image, ends[0], ends[1], color, 1)
         cv2.line(image, a, b, color, 3)
-    for point in ankles:
-        cv2.circle(image, point, 5, (0, 255, 255), -1)
+    for joints in people:
+        seen = [(round(x), round(y)) if c >= JOINT_CONF else None for x, y, c in joints]
+        for a, b in BONES:
+            if seen[a] is not None and seen[b] is not None:
+                cv2.line(image, seen[a], seen[b], JOINT_COLOR, 2)
+        for j, point in enumerate(seen):
+            if point is not None:
+                cv2.circle(image, point, 5 if j in ANKLES else 3, ANKLE_COLOR if j in ANKLES else JOINT_COLOR, -1)
     if warning:
         cv2.putText(image, warning, (10, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
     return image
@@ -226,7 +241,7 @@ def preview_jpeg(camera: Camera, estimator: PoseEstimator, *, raw: bool = False,
     _, t, frame = camera.latest()
     if frame is None:
         return None
-    image = frame if raw else draw_course(frame, estimator.course, estimator.recent_ankles(t), warning)
+    image = frame if raw else draw_course(frame, estimator.course, estimator.recent_skeletons(t), warning)
     ok, buffer = cv2.imencode(".jpg", image,
                               [cv2.IMWRITE_JPEG_QUALITY, PREVIEW_JPEG_QUALITY])
     return buffer.tobytes() if ok else None
