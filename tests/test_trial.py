@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -64,9 +65,11 @@ class FakeRecorder:
 class FakeListener:
     def __init__(self) -> None:
         self.calls: list[str] = []
+        self.kept_for: list[float] = []
 
-    def keep_alive(self) -> None:
+    def keep_alive(self, seconds: float = 120.0) -> None:
         self.calls.append("keep_alive")
+        self.kept_for.append(seconds)
 
     def pause(self) -> None:
         self.calls.append("pause")
@@ -86,14 +89,14 @@ class FakeCourses:
 
 
 class Harness:
-    def __init__(self, courses: FakeCourses | None = None) -> None:
+    def __init__(self, courses: FakeCourses | None = None, count_people: Callable[[], int | None] | None = None) -> None:
         self.sent: list[tuple[str, dict[str, Any]]] = []
         self.clock = FakeClock()
         self.pose = FakePose()
         self.recorder = FakeRecorder()
         self.listener = FakeListener()
         self.controller = TrialController(config(), self.send, self.pose, self.recorder, self.listener, courses,
-                                          clock=self.clock)
+                                          count_people=count_people, clock=self.clock)
 
     async def send(self, type_: str, payload: dict[str, Any]) -> None:
         self.sent.append((type_, payload))
@@ -316,5 +319,38 @@ def test_a_fall_sends_a_safety_alert_instead_of_a_result() -> None:
         assert h.sent[-1][1]["kind"] == "fall"
         assert h.recorder.calls[-1] == ("cancel", None)
         assert h.clock.now - 100.0 < 2.5  # 넘어진 뒤 1.5초 남짓에 알린다
+
+    asyncio.run(scenario())
+
+
+def test_a_visit_keeps_the_mic_open_outside_a_trial_for_the_given_time() -> None:
+    async def scenario() -> None:
+        h = Harness()
+        await h.controller.handle({"type": "listen.start", "payload": {"seconds": 45}})
+
+        assert h.listener.kept_for[-1] == 45.0
+        assert not h.pose.running
+
+    asyncio.run(scenario())
+
+
+def test_presence_check_answers_with_the_people_in_view() -> None:
+    async def scenario() -> None:
+        h = Harness(count_people=lambda: 1)
+        await h.controller.handle({"type": "presence.check", "payload": {"request_id": "r1"}})
+        await h.settle()
+
+        assert h.sent[-1] == ("presence.result", {"request_id": "r1", "persons": 1})
+
+    asyncio.run(scenario())
+
+
+def test_presence_check_without_a_camera_answers_unknown() -> None:
+    async def scenario() -> None:
+        h = Harness()
+        await h.controller.handle({"type": "presence.check", "payload": {"request_id": "r2"}})
+        await h.settle()
+
+        assert h.sent[-1] == ("presence.result", {"request_id": "r2", "persons": None})
 
     asyncio.run(scenario())

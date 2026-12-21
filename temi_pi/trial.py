@@ -33,7 +33,7 @@ class Recorder(Protocol):
 
 
 class Listener(Protocol):
-    def keep_alive(self) -> None: ...
+    def keep_alive(self, seconds: float = ...) -> None: ...
     def pause(self) -> None: ...
     def resume(self) -> None: ...
 
@@ -50,9 +50,11 @@ class GamePad(Protocol):
 class TrialController:
     def __init__(self, config: Config, send: Send, pose: Pose, recorder: Recorder, listener: Listener,
                  courses: CourseSource | None = None, pad: GamePad | None = None,
+                 count_people: Callable[[], int | None] | None = None,
                  clock: Callable[[], float] = time.monotonic) -> None:
         self._courses = courses
         self._pad = pad
+        self._count_people = count_people
         self._course_ready = True
         self._course_tried = 0.0
         self._config = config
@@ -91,6 +93,10 @@ class TrialController:
             case "game.abort":
                 if self._pad is not None:
                     self._pad.abort()
+            case "listen.start":  # 먼저 찾아간 방문에서 Temi가 물었다. 검사 밖이라도 대답을 듣는다
+                self._listener.keep_alive(float(payload["seconds"]))
+            case "presence.check":
+                self._spawn(self._report_presence(str(payload["request_id"])))
             case other:
                 log.info("ignored %s", other)
 
@@ -115,6 +121,11 @@ class TrialController:
             self._fall(trial)
         elif trial.done:
             self._finish(trial)
+
+    async def _report_presence(self, request_id: str) -> None:
+        """카메라에 보이는 사람 수. 추론은 수십 ms 걸려 기기 연결을 붙잡지 않게 다른 스레드에서 돌린다."""
+        persons = await asyncio.to_thread(self._count_people) if self._count_people is not None else None
+        await self._send("presence.result", {"request_id": request_id, "persons": persons})
 
     def _start(self, trial_id: int, condition: str) -> None:
         if self._trial is not None:

@@ -88,7 +88,14 @@ async def run() -> None:
 
         pad = ArduinoPad(find_port(config.arduino_port), report)
         pad.start()
-        controller = TrialController(config, link.send, pose, recorder, listener, tracker, pad)
+        def count_people() -> int | None:
+            """먼저 찾아간 자리에 어르신이 계신지. 측정 중에는 추론을 겹쳐 돌리지 않는다."""
+            _, t, frame = camera.latest()
+            if frame is None or pose.running:
+                return None
+            return len(estimator.observe(frame, t).persons)
+
+        controller = TrialController(config, link.send, pose, recorder, listener, tracker, pad, count_people)
         listener.start()
         if config.preview_port:
             def render(raw: bool) -> bytes | None:
