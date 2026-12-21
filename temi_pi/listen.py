@@ -61,11 +61,18 @@ class Segmenter:
         self._utterance: list[bytes] | None = None
         self._silence = 0
         self._voiced = 0
+        # 듣는 동안 가장 큰 소리와 말로 보는 기준. 말을 했는데 안 올라갈 때 기준을 못 넘은 건지 로그로 본다.
+        self.loudest = 0.0
+
+    @property
+    def threshold(self) -> float:
+        return max(MIN_RMS, self._noise * NOISE_FACTOR)
 
     def feed(self, frame: bytes) -> bytes | None:
         """프레임 하나를 넣는다. 말 덩어리가 끝나면 그 PCM을, 아니면 None을 돌려준다."""
         level = rms(frame)
-        loud = level > max(MIN_RMS, self._noise * NOISE_FACTOR)
+        self.loudest = max(self.loudest, level)
+        loud = level > self.threshold
         if self._utterance is None:
             if not loud:
                 self._noise = 0.95 * self._noise + 0.05 * level
@@ -88,7 +95,11 @@ class Segmenter:
         self._utterance = None
         self._pre.clear()
         self._loud_run = 0
-        return b"".join(frames) if voiced >= MIN_VOICED_FRAMES else None
+        if voiced < MIN_VOICED_FRAMES:
+            log.info("dropped a sound loud for only %.2fs (needs %.2fs)",
+                     voiced * FRAME_MS / 1000, MIN_VOICED_FRAMES * FRAME_MS / 1000)
+            return None
+        return b"".join(frames)
 
 
 class UtteranceListener:
@@ -160,6 +171,7 @@ class UtteranceListener:
                     threading.Thread(target=upload, args=(self._server, self._token, "/api/speech", to_wav(pcm)),
                                      daemon=True).start()
         finally:
+            log.info("stopped listening: loudest %.0f, speech threshold %.0f", segmenter.loudest, segmenter.threshold)
             self._kill()
 
     def _kill(self) -> None:
