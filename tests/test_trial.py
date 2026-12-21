@@ -151,7 +151,7 @@ def test_listening_pauses_while_the_dual_task_walk_is_recorded() -> None:
         h = Harness()
         await full_trial(h, "countdown")
 
-        assert h.listener.calls == ["keep_alive", "keep_alive", "pause", "resume"]
+        assert h.listener.calls == ["keep_alive", "resume", "keep_alive", "pause", "resume"]
 
     asyncio.run(scenario())
 
@@ -323,12 +323,16 @@ def test_a_fall_sends_a_safety_alert_instead_of_a_result() -> None:
     asyncio.run(scenario())
 
 
-def test_a_visit_keeps_the_mic_open_outside_a_trial_for_the_given_time() -> None:
+def test_a_visit_mutes_the_mic_while_temi_asks_and_opens_it_after() -> None:
     async def scenario() -> None:
         h = Harness()
-        await h.controller.handle({"type": "listen.start", "payload": {"seconds": 45}})
+        await h.controller.handle({"type": "listen.stop", "payload": {}})
+        assert h.listener.calls[-1] == "pause"
 
-        assert h.listener.kept_for[-1] == 45.0
+        await h.controller.handle({"type": "listen.start", "payload": {"seconds": 15}})
+
+        assert h.listener.calls[-2:] == ["resume", "keep_alive"]
+        assert h.listener.kept_for[-1] == 15.0
         assert not h.pose.running
 
     asyncio.run(scenario())
