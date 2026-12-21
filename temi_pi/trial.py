@@ -93,7 +93,10 @@ class TrialController:
             case "game.abort":
                 if self._pad is not None:
                     self._pad.abort()
-            case "listen.start":  # 먼저 찾아간 방문에서 Temi가 물었다. 검사 밖이라도 대답을 듣는다
+            case "listen.stop":  # 방문에서 Temi가 묻기 시작했다. Temi 자기 목소리를 녹음하지 않는다
+                self._listener.pause()
+            case "listen.start":  # Temi가 묻기를 끝냈다. 검사 밖이라도 그동안 대답을 듣는다
+                self._listener.resume()
                 self._listener.keep_alive(float(payload["seconds"]))
             case "presence.check":
                 self._spawn(self._report_presence(str(payload["request_id"])))
@@ -139,6 +142,7 @@ class TrialController:
         if not self._course_ready:
             log.warning("trial %s: tape lines not found, waiting for them before measuring", trial_id)
         self._recorder.prepare(trial_id, condition)
+        self._listener.resume()  # 방문에서 Temi가 묻는 도중(listen.stop) 끝나 멈춘 채 남았을 수 있다
         self._pose.start(f"trial{trial_id}_{condition}")
         self._timer = self._spawn(self._expire_after(trial_id, NO_GO_LIMIT_S, before_go=True))
         log.info("trial %s (%s): waiting for one person before the start line", trial_id, condition)
